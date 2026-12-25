@@ -1121,7 +1121,7 @@ impl crate::Adapter for super::Adapter {
 
     unsafe fn open(
         &self,
-        features: wgt::Features,
+        _features: wgt::Features,
         _limits: &wgt::Limits,
         _memory_hints: &wgt::MemoryHints,
     ) -> Result<crate::OpenDevice<super::Api>, crate::DeviceError> {
@@ -1168,7 +1168,6 @@ impl crate::Adapter for super::Adapter {
             },
             queue: super::Queue {
                 shared: Arc::clone(&self.shared),
-                features,
                 main_vao,
                 draw_fbo: unsafe { gl.create_framebuffer() }
                     .map_err(|_| crate::DeviceError::OutOfMemory)?,

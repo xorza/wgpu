@@ -97,7 +97,11 @@ impl super::Queue {
         unsafe { gl.disable(glow::CULL_FACE) };
         unsafe { gl.disable(glow::POLYGON_OFFSET_FILL) };
         unsafe { gl.disable(glow::SAMPLE_ALPHA_TO_COVERAGE) };
-        if self.features.contains(wgt::Features::DEPTH_CLIP_CONTROL) {
+        if self
+            .shared
+            .features
+            .contains(wgt::Features::DEPTH_CLIP_CONTROL)
+        {
             unsafe { gl.disable(glow::DEPTH_CLAMP) };
         }
 
@@ -1505,7 +1509,10 @@ impl super::Queue {
                 } else {
                     unsafe { gl.disable(glow::CULL_FACE) };
                 }
-                if self.features.contains(wgt::Features::DEPTH_CLIP_CONTROL) {
+                // Gated on the adapter's features, as another device sharing the context may have
+                // changed the state even if this one can't.
+                let features = self.shared.features;
+                if features.contains(wgt::Features::DEPTH_CLIP_CONTROL) {
                     //Note: this is a bit tricky, since we are controlling the clip, not the clamp.
                     if state.unclipped_depth {
                         unsafe { gl.enable(glow::DEPTH_CLAMP) };
@@ -1514,7 +1521,7 @@ impl super::Queue {
                     }
                 }
                 // POLYGON_MODE_LINE also implies POLYGON_MODE_POINT
-                if self.features.contains(wgt::Features::POLYGON_MODE_LINE) {
+                if features.contains(wgt::Features::POLYGON_MODE_LINE) {
                     unsafe { gl.polygon_mode(glow::FRONT_AND_BACK, state.polygon_mode) };
                 }
             }

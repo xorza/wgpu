@@ -359,7 +359,6 @@ pub struct ShaderClearProgram {
 #[derive(Debug)]
 pub struct Queue {
     shared: Arc<AdapterShared>,
-    features: wgt::Features,
     /// Every device of an adapter shares its context, so each submission binds its own queue's.
     main_vao: glow::VertexArray,
     draw_fbo: glow::Framebuffer,
