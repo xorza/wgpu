@@ -9,6 +9,9 @@ use super::{conv::is_layered_target, Command as C, PrivateCapabilities};
 
 const DEBUG_ID: u32 = 0;
 
+/// The most clip distances WGSL allows. GL has at least as many planes.
+const MAX_CLIP_DISTANCES: u32 = 8;
+
 fn extract_marker<'a>(data: &'a [u8], range: &core::ops::Range<u32>) -> &'a str {
     core::str::from_utf8(&data[range.start as usize..range.end as usize]).unwrap()
 }
@@ -72,6 +75,13 @@ impl super::Queue {
         unsafe { gl.disable(glow::SCISSOR_TEST) };
         unsafe { gl.disable(glow::BLEND) };
         unsafe { gl.disable(glow::CULL_FACE) };
+        if self
+            .shared
+            .features
+            .contains(wgt::Features::POLYGON_MODE_LINE)
+        {
+            unsafe { gl.polygon_mode(glow::FRONT_AND_BACK, glow::FILL) };
+        }
         unsafe { gl.draw_buffers(&[glow::COLOR_ATTACHMENT0 + draw_buffer]) };
         unsafe { gl.draw_arrays(glow::TRIANGLES, 0, 3) };
 
@@ -103,6 +113,11 @@ impl super::Queue {
             .contains(wgt::Features::DEPTH_CLIP_CONTROL)
         {
             unsafe { gl.disable(glow::DEPTH_CLAMP) };
+        }
+        if self.shared.features.contains(wgt::Features::CLIP_DISTANCES) {
+            for i in 0..MAX_CLIP_DISTANCES {
+                unsafe { gl.disable(glow::CLIP_DISTANCE0 + i) };
+            }
         }
 
         unsafe { gl.bind_buffer(glow::ELEMENT_ARRAY_BUFFER, None) };
