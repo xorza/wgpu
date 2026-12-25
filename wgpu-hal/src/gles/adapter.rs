@@ -313,12 +313,13 @@ impl super::Adapter {
             es_supported || full_supported
         };
 
-        // Drivers list these extensions on versions whose GLSL is too old for naga to use them.
+        // Drivers list these extensions with older GLSL versions than naga can use them in.
         let supports_storage = supported((3, 1), (4, 3))
-            || (supported((3, 1), (4, 0))
+            || (shading_language_version >= naga::back::glsl::Version::Desktop(400)
                 && extensions.contains("GL_ARB_shader_storage_buffer_object"));
         let supports_compute = supported((3, 1), (4, 3))
-            || (supported((3, 1), (4, 2)) && extensions.contains("GL_ARB_compute_shader"));
+            || (shading_language_version >= naga::back::glsl::Version::Desktop(420)
+                && extensions.contains("GL_ARB_compute_shader"));
         let supports_work_group_params = supports_compute;
 
         // ANGLE provides renderer strings like: "ANGLE (Apple, Apple M1 Pro, OpenGL 4.1)"
@@ -973,7 +974,7 @@ impl super::Adapter {
             && r.contains("intel")
             && r.split(&[' ', '(', ')'][..])
                 .any(|substr| substr.len() == 3 && substr.chars().nth(2) == Some('l'))
-            && Self::parse_mesa_version(&version).is_none_or(|mesa| mesa < (20, 2))
+            && Self::parse_mesa_version(&version).is_none_or(|mesa| mesa < (22, 0))
         {
             log::debug!(
                 "Detected skylake derivative running on mesa i915. Clears to srgb textures will \
@@ -1546,7 +1547,7 @@ mod tests {
     fn test_mesa_version_parse() {
         for (version, expected) in [
             ("OpenGL ES 3.2 Mesa 20.0.8", Some((20, 0))),
-            ("4.6 (Core Profile) Mesa 20.2.0-rc1", Some((20, 2))),
+            ("4.6 (Core Profile) Mesa 22.0.0-rc1", Some((22, 0))),
             (
                 "4.6 (Core Profile) Mesa 26.1.2 (git-18b3910ac0)",
                 Some((26, 1)),
