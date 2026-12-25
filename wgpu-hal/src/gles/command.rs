@@ -38,6 +38,8 @@ pub(super) struct State {
     immediates_descs: ArrayVec<super::ImmediateDesc, { super::MAX_IMMEDIATES_COMMANDS }>,
     // The current state of the immediate data block.
     current_immediates_data: [u32; super::MAX_IMMEDIATES],
+    /// The uniforms of the current program may differ from `current_immediates_data`.
+    immediates_dirty: bool,
     end_of_pass_timestamp: Option<glow::Query>,
     clip_distance_count: u32,
 }
@@ -67,6 +69,7 @@ impl Default for State {
             first_instance_location: Default::default(),
             immediates_descs: Default::default(),
             current_immediates_data: [0; super::MAX_IMMEDIATES],
+            immediates_dirty: Default::default(),
             end_of_pass_timestamp: Default::default(),
             clip_distance_count: Default::default(),
         }
@@ -227,13 +230,16 @@ impl super::CommandEncoder {
         if self.state.dirty_vbuf_mask != 0 {
             self.rebind_vertex_data(emulated_first_instance_value);
         }
+        self.flush_immediates();
     }
 
-    /// Sets every immediate uniform of the current program to its value in the immediate data.
-    ///
-    /// Several uniforms may read the same data, one for each shader stage, and OpenGL removes
-    /// statically unused ones, so the list is not contiguous.
-    fn upload_immediates(&mut self) {
+    /// Sets the immediate uniforms of the current program, if they may be out of date.
+    fn flush_immediates(&mut self) {
+        if !mem::take(&mut self.state.immediates_dirty) {
+            return;
+        }
+        // Several uniforms may read the same data, one for each shader stage, and OpenGL removes
+        // statically unused ones, so the list is not contiguous.
         for uniform in self.state.immediates_descs.iter().cloned() {
             let start_words = uniform.offset as usize / 4;
             let end_words = start_words + uniform.size_bytes as usize / 4;
@@ -257,6 +263,8 @@ impl super::CommandEncoder {
         self.state
             .immediates_descs
             .clone_from(&inner.immediates_descs);
+        // Uniforms belong to the program, while immediates outlive a pipeline switch.
+        self.state.immediates_dirty = true;
 
         // rebind textures, if needed
         let mut dirty_textures = 0u32;
@@ -275,10 +283,6 @@ impl super::CommandEncoder {
         if dirty_textures != 0 {
             self.rebind_sampler_states(dirty_textures, 0);
         }
-
-        // Uniforms belong to the program, while immediates outlive a pipeline switch, and
-        // `wgpu-core` sends them again only when the pipeline layout changes.
-        self.upload_immediates();
     }
 }
 
@@ -851,8 +855,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         let end_words = start_words + data.len() as u32;
         self.state.current_immediates_data[start_words as usize..end_words as usize]
             .copy_from_slice(data);
-
-        self.upload_immediates();
+        self.state.immediates_dirty = true;
     }
 
     unsafe fn insert_debug_marker(&mut self, label: &str) {
@@ -1255,6 +1258,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         if count.contains(&0) {
             return;
         }
+        self.flush_immediates();
         self.cmd_buffer.commands.push(C::Dispatch(count));
     }
     unsafe fn dispatch_workgroups_indirect(
@@ -1262,6 +1266,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         buffer: &super::Buffer,
         offset: wgt::BufferAddress,
     ) {
+        self.flush_immediates();
         self.cmd_buffer.commands.push(C::DispatchIndirect {
             indirect_buf: buffer.raw.unwrap(),
             indirect_offset: offset,
