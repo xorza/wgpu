@@ -698,7 +698,8 @@ impl super::Adapter {
         let color_buffer_float = supported((3, 2), (3, 0))
             || extensions.contains("GL_EXT_color_buffer_float")
             || extensions.contains("EXT_color_buffer_float");
-        let color_buffer_half_float = extensions.contains("GL_EXT_color_buffer_half_float");
+        let color_buffer_half_float = extensions.contains("GL_EXT_color_buffer_half_float")
+            || extensions.contains("EXT_color_buffer_half_float");
         private_caps.set(
             super::PrivateCapabilities::COLOR_BUFFER_HALF_FLOAT,
             color_buffer_half_float || color_buffer_float,
