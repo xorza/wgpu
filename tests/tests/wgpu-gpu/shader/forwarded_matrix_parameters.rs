@@ -249,5 +249,8 @@ static FORWARDED_MATRIX_PARAMETERS_FRAGMENT: GpuTestConfiguration = GpuTestConfi
         ctx.queue.submit([encoder.finish()]);
 
         let want = expected().map(|c| (c * 255.0).round() as u8);
-        readback.assert_buffer_contents(&ctx, &want).await;
+        // Red is 2.55, which NVIDIA stores as 2.
+        readback
+            .assert_buffer_contents_imprecise(&ctx, &want, 1)
+            .await;
     });
