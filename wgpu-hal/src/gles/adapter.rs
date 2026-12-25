@@ -628,10 +628,11 @@ impl super::Adapter {
                 ),
         );
 
+        // Desktop GL filters every float format since 3.0, and a core profile lists no extension for it.
         features.set(
             wgt::Features::FLOAT32_FILTERABLE,
-            extensions.contains("GL_ARB_color_buffer_float")
-                || extensions.contains("GL_EXT_color_buffer_float")
+            full_ver.is_some()
+                || extensions.contains("GL_OES_texture_float_linear")
                 || extensions.contains("OES_texture_float_linear"),
         );
 
