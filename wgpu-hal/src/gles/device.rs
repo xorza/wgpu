@@ -1307,6 +1307,23 @@ impl crate::Device for super::Device {
                 _ => {}
             }
 
+            // A mutable texture is incomplete, also as an attachment, while its range of mips
+            // goes past the ones it has.
+            if desc.sample_count == 1
+                && !self
+                    .shared
+                    .private_caps
+                    .contains(PrivateCapabilities::TEXTURE_STORAGE)
+            {
+                unsafe {
+                    gl.tex_parameter_i32(
+                        target,
+                        glow::TEXTURE_MAX_LEVEL,
+                        desc.mip_level_count as i32 - 1,
+                    )
+                };
+            }
+
             if conv::is_layered_target(target) {
                 unsafe {
                     if self

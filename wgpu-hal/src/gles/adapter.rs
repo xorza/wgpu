@@ -712,7 +712,7 @@ impl super::Adapter {
         private_caps.set(super::PrivateCapabilities::QUERY_64BIT, full_ver.is_some());
         private_caps.set(
             super::PrivateCapabilities::TEXTURE_STORAGE,
-            supported((3, 0), (4, 2)),
+            supported((3, 0), (4, 2)) || extensions.contains("GL_ARB_texture_storage"),
         );
         let is_mali = renderer.to_lowercase().contains("mali");
         let debug_fns_enabled = match backend_options.debug_fns {
