@@ -139,6 +139,20 @@ const MAX_IMMEDIATES: usize = 64;
 // We have to account for each immediate data may need to be set for every shader.
 const MAX_IMMEDIATES_COMMANDS: usize = MAX_IMMEDIATES * crate::MAX_CONCURRENT_SHADER_STAGES;
 
+/// The core profile versions to ask for, newest first. A driver may grant exactly the version it
+/// is asked for, even if it supports a newer one.
+#[cfg(not(webgl))]
+const GL_CORE_VERSIONS: [(i32, i32); 8] = [
+    (4, 6),
+    (4, 5),
+    (4, 4),
+    (4, 3),
+    (4, 2),
+    (4, 1),
+    (4, 0),
+    (3, 3),
+];
+
 impl crate::Api for Api {
     const VARIANT: wgt::Backend = wgt::Backend::Gl;
 

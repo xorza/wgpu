@@ -499,12 +499,7 @@ impl Inner {
         let supports_khr_context = display_extensions.contains("EGL_KHR_create_context");
 
         let mut context_attributes = vec![];
-        let mut gl_context_attributes = vec![];
         let mut gles_context_attributes = vec![];
-        gl_context_attributes.push(khronos_egl::CONTEXT_MAJOR_VERSION);
-        gl_context_attributes.push(3);
-        gl_context_attributes.push(khronos_egl::CONTEXT_MINOR_VERSION);
-        gl_context_attributes.push(3);
         if supports_opengl && force_gles_minor_version != wgt::Gles3MinorVersion::Automatic {
             log::warn!("Ignoring specified GLES minor version as OpenGL is used");
         }
@@ -537,7 +532,6 @@ impl Inner {
             context_attributes.push(khr_context_flags);
         }
 
-        gl_context_attributes.extend(&context_attributes);
         gles_context_attributes.extend(&context_attributes);
 
         let context = {
@@ -621,15 +615,25 @@ impl Inner {
                 }
             };
 
-            let result = if supports_opengl {
-                create_context(khronos_egl::OPENGL_API, &gl_context_attributes).or_else(
-                    |gl_error| {
-                        log::debug!("Failed to create desktop OpenGL context: {gl_error}, falling back to OpenGL ES");
-                        create_context(khronos_egl::OPENGL_ES_API, &gles_context_attributes)
-                    },
-                )
-            } else {
-                create_context(khronos_egl::OPENGL_ES_API, &gles_context_attributes)
+            let gl_versions = supports_opengl.then_some(super::GL_CORE_VERSIONS);
+            let gl_context = gl_versions.iter().flatten().find_map(|&(major, minor)| {
+                let mut gl_context_attributes = vec![
+                    khronos_egl::CONTEXT_MAJOR_VERSION,
+                    major,
+                    khronos_egl::CONTEXT_MINOR_VERSION,
+                    minor,
+                ];
+                gl_context_attributes.extend(&context_attributes);
+                create_context(khronos_egl::OPENGL_API, &gl_context_attributes)
+                    .inspect_err(|error| {
+                        log::debug!("Failed to create OpenGL {major}.{minor} context: {error}")
+                    })
+                    .ok()
+            });
+
+            let result = match gl_context {
+                Some(context) => Ok(context),
+                None => create_context(khronos_egl::OPENGL_ES_API, &gles_context_attributes),
             };
 
             result.map_err(|e| {
