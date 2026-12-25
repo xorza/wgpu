@@ -190,6 +190,7 @@ impl super::Device {
             format: desc.format,
             format_desc: self.shared.describe_texture_format(desc.format),
             copy_size: desc.copy_extent(),
+            immutable: false,
         }
     }
 
@@ -216,6 +217,7 @@ impl super::Device {
             format: desc.format,
             format_desc: self.shared.describe_texture_format(desc.format),
             copy_size: desc.copy_extent(),
+            immutable: false,
         }
     }
 
@@ -517,6 +519,7 @@ impl super::Device {
             format: desc.format,
             format_desc: self.shared.describe_texture_format(desc.format),
             copy_size: desc.copy_extent(),
+            immutable: false,
         }
     }
 
@@ -1243,7 +1246,7 @@ impl crate::Device for super::Device {
             | wgt::TextureUses::TRANSIENT;
         let format_desc = self.shared.describe_texture_format(desc.format);
 
-        let inner = if render_usage.contains(desc.usage)
+        let (inner, immutable) = if render_usage.contains(desc.usage)
             && desc.dimension == wgt::TextureDimension::D2
             && desc.size.depth_or_array_layers == 1
         {
@@ -1283,10 +1286,14 @@ impl crate::Device for super::Device {
             }
 
             unsafe { gl.bind_renderbuffer(glow::RENDERBUFFER, None) };
-            super::TextureInner::Renderbuffer { raw }
+            (super::TextureInner::Renderbuffer { raw }, false)
         } else {
             let raw = unsafe { gl.create_texture().unwrap() };
             let target = super::Texture::get_info_from_desc(desc);
+            let immutable = self
+                .shared
+                .private_caps
+                .contains(PrivateCapabilities::TEXTURE_STORAGE);
 
             unsafe { gl.bind_texture(target, Some(raw)) };
             //Note: this has to be done before defining the storage!
@@ -1326,11 +1333,7 @@ impl crate::Device for super::Device {
 
             if conv::is_layered_target(target) {
                 unsafe {
-                    if self
-                        .shared
-                        .private_caps
-                        .contains(PrivateCapabilities::TEXTURE_STORAGE)
-                    {
+                    if immutable {
                         gl.tex_storage_3d(
                             target,
                             desc.mip_level_count as i32,
@@ -1394,11 +1397,7 @@ impl crate::Device for super::Device {
                 };
             } else {
                 unsafe {
-                    if self
-                        .shared
-                        .private_caps
-                        .contains(PrivateCapabilities::TEXTURE_STORAGE)
-                    {
+                    if immutable {
                         gl.tex_storage_2d(
                             target,
                             desc.mip_level_count as i32,
@@ -1468,7 +1467,7 @@ impl crate::Device for super::Device {
             }
 
             unsafe { gl.bind_texture(target, None) };
-            super::TextureInner::Texture { raw, target }
+            (super::TextureInner::Texture { raw, target }, immutable)
         };
 
         self.counters.textures.add(1);
@@ -1481,6 +1480,7 @@ impl crate::Device for super::Device {
             format: desc.format,
             format_desc,
             copy_size: desc.copy_extent(),
+            immutable,
         })
     }
 
