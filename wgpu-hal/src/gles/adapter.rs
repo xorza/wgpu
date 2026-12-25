@@ -1130,9 +1130,6 @@ impl crate::Adapter for super::Adapter {
         unsafe { gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1) };
         let main_vao =
             unsafe { gl.create_vertex_array() }.map_err(|_| crate::DeviceError::OutOfMemory)?;
-        // A core profile refuses to bind an index buffer with no vertex array bound, and the device
-        // may create one before its first submission.
-        unsafe { gl.bind_vertex_array(Some(main_vao)) };
 
         // Desktop GL defaults to non-seamless cube sampling; ES 3.0+ and other backends are seamless by spec.
         if !self.shared.es {
@@ -1451,6 +1448,21 @@ impl crate::Adapter for super::Adapter {
 }
 
 impl super::AdapterShared {
+    /// The target a buffer is bound to for everything but indexed draws.
+    pub(super) fn buffer_target(&self, usage: wgt::BufferUses) -> super::BindTarget {
+        // `ELEMENT_ARRAY_BUFFER` is state of the bound vertex array, which only a submission binds.
+        // Contexts that restrict an index buffer to it have a default vertex array.
+        if usage.contains(wgt::BufferUses::INDEX)
+            && !self
+                .private_caps
+                .contains(super::PrivateCapabilities::INDEX_BUFFER_ROLE_CHANGE)
+        {
+            glow::ELEMENT_ARRAY_BUFFER
+        } else {
+            glow::ARRAY_BUFFER
+        }
+    }
+
     pub(super) unsafe fn get_buffer_sub_data(
         &self,
         gl: &glow::Context,

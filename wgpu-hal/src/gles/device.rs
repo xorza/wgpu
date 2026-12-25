@@ -556,11 +556,7 @@ impl super::Device {
         desc: &crate::BufferDescriptor,
         drop_callback: Option<crate::DropCallback>,
     ) -> super::Buffer {
-        let target = if desc.usage.contains(wgt::BufferUses::INDEX) {
-            glow::ELEMENT_ARRAY_BUFFER
-        } else {
-            glow::ARRAY_BUFFER
-        };
+        let target = self.shared.buffer_target(desc.usage);
 
         let is_host_visible = desc
             .usage
@@ -975,11 +971,7 @@ impl crate::Device for super::Device {
         &self,
         desc: &crate::BufferDescriptor,
     ) -> Result<(super::Buffer, wgt::BufferAddress), crate::DeviceError> {
-        let target = if desc.usage.contains(wgt::BufferUses::INDEX) {
-            glow::ELEMENT_ARRAY_BUFFER
-        } else {
-            glow::ARRAY_BUFFER
-        };
+        let target = self.shared.buffer_target(desc.usage);
 
         let emulate_map = self
             .shared
@@ -1008,12 +1000,6 @@ impl crate::Device for super::Device {
         }
 
         let gl = &self.shared.context.lock();
-
-        let target = if desc.usage.contains(wgt::BufferUses::INDEX) {
-            glow::ELEMENT_ARRAY_BUFFER
-        } else {
-            glow::ARRAY_BUFFER
-        };
 
         let is_host_visible = desc
             .usage
