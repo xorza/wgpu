@@ -345,17 +345,9 @@ pub struct Adapter {
 #[derive(Debug)]
 pub struct Device {
     shared: Arc<AdapterShared>,
-    main_vao: glow::VertexArray,
     #[cfg(all(native, feature = "renderdoc"))]
     render_doc: crate::auxil::renderdoc::RenderDoc,
     counters: Arc<wgt::HalCounters>,
-}
-
-impl Drop for Device {
-    fn drop(&mut self) {
-        let gl = &self.shared.context.lock();
-        unsafe { gl.delete_vertex_array(self.main_vao) };
-    }
 }
 
 #[derive(Debug)]
@@ -368,6 +360,8 @@ pub struct ShaderClearProgram {
 pub struct Queue {
     shared: Arc<AdapterShared>,
     features: wgt::Features,
+    /// Every device of an adapter shares its context, so each submission binds its own queue's.
+    main_vao: glow::VertexArray,
     draw_fbo: glow::Framebuffer,
     copy_fbo: glow::Framebuffer,
     /// Shader program used to clear the screen for [`Workarounds::MESA_I915_SRGB_SHADER_CLEAR`]
@@ -384,6 +378,7 @@ pub struct Queue {
 impl Drop for Queue {
     fn drop(&mut self) {
         let gl = &self.shared.context.lock();
+        unsafe { gl.delete_vertex_array(self.main_vao) };
         unsafe { gl.delete_framebuffer(self.draw_fbo) };
         unsafe { gl.delete_framebuffer(self.copy_fbo) };
         unsafe { gl.delete_buffer(self.zero_buffer) };

@@ -1128,7 +1128,6 @@ impl crate::Adapter for super::Adapter {
         unsafe { gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1) };
         let main_vao =
             unsafe { gl.create_vertex_array() }.map_err(|_| crate::DeviceError::OutOfMemory)?;
-        unsafe { gl.bind_vertex_array(Some(main_vao)) };
 
         // Desktop GL defaults to non-seamless cube sampling; ES 3.0+ and other backends are seamless by spec.
         if !self.shared.es {
@@ -1161,7 +1160,6 @@ impl crate::Adapter for super::Adapter {
         Ok(crate::OpenDevice {
             device: super::Device {
                 shared: Arc::clone(&self.shared),
-                main_vao,
                 #[cfg(all(native, feature = "renderdoc"))]
                 render_doc: Default::default(),
                 counters: Default::default(),
@@ -1169,6 +1167,7 @@ impl crate::Adapter for super::Adapter {
             queue: super::Queue {
                 shared: Arc::clone(&self.shared),
                 features,
+                main_vao,
                 draw_fbo: unsafe { gl.create_framebuffer() }
                     .map_err(|_| crate::DeviceError::OutOfMemory)?,
                 copy_fbo: unsafe { gl.create_framebuffer() }
