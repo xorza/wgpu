@@ -302,6 +302,11 @@ fn create_global_window_class() -> Result<CString, crate::InstanceError> {
         wparam: Foundation::WPARAM,
         lparam: Foundation::LPARAM,
     ) -> Foundation::LRESULT {
+        // Other processes can close every top-level window of this one, as the Restart Manager does.
+        // The default is to destroy the window, and with it the DC the context is made current on.
+        if msg == WindowsAndMessaging::WM_CLOSE {
+            return Foundation::LRESULT(0);
+        }
         unsafe { WindowsAndMessaging::DefWindowProcA(window, msg, wparam, lparam) }
     }
 
