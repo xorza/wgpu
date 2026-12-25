@@ -229,6 +229,25 @@ impl super::CommandEncoder {
         }
     }
 
+    /// Sets every immediate uniform of the current program to its value in the immediate data.
+    ///
+    /// Several uniforms may read the same data, one for each shader stage, and OpenGL removes
+    /// statically unused ones, so the list is not contiguous.
+    fn upload_immediates(&mut self) {
+        for uniform in self.state.immediates_descs.iter().cloned() {
+            let start_words = uniform.offset as usize / 4;
+            let end_words = start_words + uniform.size_bytes as usize / 4;
+            let range = self
+                .cmd_buffer
+                .add_immediates_data(&self.state.current_immediates_data[start_words..end_words]);
+
+            self.cmd_buffer.commands.push(C::SetImmediates {
+                uniform,
+                offset: range.start,
+            });
+        }
+    }
+
     fn set_pipeline_inner(&mut self, inner: &super::PipelineInner) {
         self.cmd_buffer.commands.push(C::SetProgram(inner.program));
 
@@ -256,6 +275,10 @@ impl super::CommandEncoder {
         if dirty_textures != 0 {
             self.rebind_sampler_states(dirty_textures, 0);
         }
+
+        // Uniforms belong to the program, while immediates outlive a pipeline switch, and
+        // `wgpu-core` sends them again only when the pipeline layout changes.
+        self.upload_immediates();
     }
 }
 
@@ -829,32 +852,7 @@ impl crate::CommandEncoder for super::CommandEncoder {
         self.state.current_immediates_data[start_words as usize..end_words as usize]
             .copy_from_slice(data);
 
-        // We iterate over the uniform list as there may be multiple uniforms that need
-        // updating from the same immediate data memory (one for each shader stage).
-        //
-        // Additionally, any statically unused uniform descs will have been removed from this list
-        // by OpenGL, so the uniform list is not contiguous.
-        for uniform in self.state.immediates_descs.iter().cloned() {
-            let uniform_size_words = uniform.size_bytes / 4;
-            let uniform_start_words = uniform.offset / 4;
-            let uniform_end_words = uniform_start_words + uniform_size_words;
-
-            // Is true if any word within the uniform binding was updated
-            let needs_updating =
-                start_words < uniform_end_words || uniform_start_words <= end_words;
-
-            if needs_updating {
-                let uniform_data = &self.state.current_immediates_data
-                    [uniform_start_words as usize..uniform_end_words as usize];
-
-                let range = self.cmd_buffer.add_immediates_data(uniform_data);
-
-                self.cmd_buffer.commands.push(C::SetImmediates {
-                    uniform,
-                    offset: range.start,
-                });
-            }
-        }
+        self.upload_immediates();
     }
 
     unsafe fn insert_debug_marker(&mut self, label: &str) {
