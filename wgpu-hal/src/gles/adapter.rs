@@ -307,10 +307,12 @@ impl super::Adapter {
             es_supported || full_supported
         };
 
-        let supports_storage =
-            supported((3, 1), (4, 3)) || extensions.contains("GL_ARB_shader_storage_buffer_object");
-        let supports_compute =
-            supported((3, 1), (4, 3)) || extensions.contains("GL_ARB_compute_shader");
+        // Drivers list these extensions on versions whose GLSL is too old for naga to use them.
+        let supports_storage = supported((3, 1), (4, 3))
+            || (supported((3, 1), (4, 0))
+                && extensions.contains("GL_ARB_shader_storage_buffer_object"));
+        let supports_compute = supported((3, 1), (4, 3))
+            || (supported((3, 1), (4, 2)) && extensions.contains("GL_ARB_compute_shader"));
         let supports_work_group_params = supports_compute;
 
         // ANGLE provides renderer strings like: "ANGLE (Apple, Apple M1 Pro, OpenGL 4.1)"
