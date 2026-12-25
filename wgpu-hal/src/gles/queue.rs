@@ -87,7 +87,7 @@ impl super::Queue {
 
     unsafe fn reset_state(&self, gl: &glow::Context) {
         // Before the index buffer, whose binding the vertex array holds.
-        unsafe { gl.bind_vertex_array(Some(self.main_vao)) };
+        unsafe { gl.bind_vertex_array(Some(self.shared.main_vao)) };
         unsafe { gl.use_program(None) };
         unsafe { gl.bind_framebuffer(glow::FRAMEBUFFER, None) };
         unsafe { gl.disable(glow::DEPTH_TEST) };
@@ -351,7 +351,11 @@ impl super::Queue {
                     // > source
                     //
                     // Instead, we'll upload zeroes into the buffer.
-                    let can_use_zero_buffer = dst_target != glow::ELEMENT_ARRAY_BUFFER;
+                    let can_use_zero_buffer = self
+                        .shared
+                        .private_caps
+                        .contains(PrivateCapabilities::INDEX_BUFFER_ROLE_CHANGE)
+                        || dst_target != glow::ELEMENT_ARRAY_BUFFER;
 
                     if can_use_zero_buffer {
                         unsafe { gl.bind_buffer(glow::COPY_READ_BUFFER, Some(self.zero_buffer)) };
@@ -393,7 +397,11 @@ impl super::Queue {
                 copy,
             } => {
                 let copy_src_target = glow::COPY_READ_BUFFER;
-                let is_index_buffer_only_element_dst = dst_target == glow::ELEMENT_ARRAY_BUFFER
+                let is_index_buffer_only_element_dst = !self
+                    .shared
+                    .private_caps
+                    .contains(PrivateCapabilities::INDEX_BUFFER_ROLE_CHANGE)
+                    && dst_target == glow::ELEMENT_ARRAY_BUFFER
                     || src_target == glow::ELEMENT_ARRAY_BUFFER;
 
                 // WebGL not allowed to copy data from other targets to element buffer and can't copy element data to other buffers

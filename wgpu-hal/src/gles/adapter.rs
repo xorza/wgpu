@@ -974,6 +974,10 @@ impl super::Adapter {
         let downlevel_defaults = wgt::DownlevelLimits {};
         let max_samples = unsafe { gl.get_parameter_i32(glow::MAX_SAMPLES) };
 
+        let main_vao = unsafe { gl.create_vertex_array() }
+            .inspect_err(|err| log::error!("Failed to create a vertex array: {err}"))
+            .ok()?;
+
         // Drop the GL guard so we can move the context into AdapterShared
         // ( on Wasm the gl handle is just a ref so we tell clippy to allow
         // dropping the ref )
@@ -995,6 +999,7 @@ impl super::Adapter {
             adapter: super::Adapter {
                 shared: Arc::new(super::AdapterShared {
                     context,
+                    main_vao,
                     private_caps,
                     workarounds,
                     features,
@@ -1129,8 +1134,6 @@ impl crate::Adapter for super::Adapter {
         let gl = &self.shared.context.lock();
         unsafe { gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1) };
         unsafe { gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1) };
-        let main_vao =
-            unsafe { gl.create_vertex_array() }.map_err(|_| crate::DeviceError::OutOfMemory)?;
 
         // Desktop GL defaults to non-seamless cube sampling; ES 3.0+ and other backends are seamless by spec.
         if !self.shared.es {
@@ -1169,7 +1172,6 @@ impl crate::Adapter for super::Adapter {
             },
             queue: super::Queue {
                 shared: Arc::clone(&self.shared),
-                main_vao,
                 draw_fbo: unsafe { gl.create_framebuffer() }
                     .map_err(|_| crate::DeviceError::OutOfMemory)?,
                 copy_fbo: unsafe { gl.create_framebuffer() }
@@ -1448,19 +1450,17 @@ impl crate::Adapter for super::Adapter {
 }
 
 impl super::AdapterShared {
-    /// The target a buffer is bound to for everything but indexed draws.
-    pub(super) fn buffer_target(&self, usage: wgt::BufferUses) -> super::BindTarget {
-        // `ELEMENT_ARRAY_BUFFER` is state of the bound vertex array, which only a submission binds.
-        // Contexts that restrict an index buffer to it have a default vertex array.
-        if usage.contains(wgt::BufferUses::INDEX)
-            && !self
-                .private_caps
-                .contains(super::PrivateCapabilities::INDEX_BUFFER_ROLE_CHANGE)
-        {
-            glow::ELEMENT_ARRAY_BUFFER
-        } else {
-            glow::ARRAY_BUFFER
+    pub(super) unsafe fn bind_buffer(
+        &self,
+        gl: &glow::Context,
+        target: super::BindTarget,
+        buffer: glow::Buffer,
+    ) {
+        // The vertex array holds this binding, and a core profile refuses it with none bound.
+        if target == glow::ELEMENT_ARRAY_BUFFER {
+            unsafe { gl.bind_vertex_array(Some(self.main_vao)) };
         }
+        unsafe { gl.bind_buffer(target, Some(buffer)) };
     }
 
     pub(super) unsafe fn get_buffer_sub_data(

@@ -292,6 +292,9 @@ pub struct TextureFormatDesc {
 
 struct AdapterShared {
     context: AdapterContext,
+    /// Bound before each use of its state, as other adapters of the instance, or the application
+    /// that owns an external context, may have bound another.
+    main_vao: glow::VertexArray,
     private_caps: PrivateCapabilities,
     features: wgt::Features,
     limits: wgt::Limits,
@@ -312,6 +315,7 @@ impl fmt::Debug for AdapterShared {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let Self {
             context: _, // may or may not implement Debug depending on platform
+            main_vao,
             private_caps,
             features,
             limits,
@@ -324,6 +328,7 @@ impl fmt::Debug for AdapterShared {
             max_msaa_samples,
         } = self;
         f.debug_struct("AdapterShared")
+            .field("main_vao", main_vao)
             .field("private_caps", private_caps)
             .field("features", features)
             .field("limits", limits)
@@ -334,6 +339,13 @@ impl fmt::Debug for AdapterShared {
             .field("es", es)
             .field("max_msaa_samples", max_msaa_samples)
             .finish_non_exhaustive()
+    }
+}
+
+impl Drop for AdapterShared {
+    fn drop(&mut self) {
+        let gl = &self.context.lock();
+        unsafe { gl.delete_vertex_array(self.main_vao) };
     }
 }
 
@@ -359,8 +371,6 @@ pub struct ShaderClearProgram {
 #[derive(Debug)]
 pub struct Queue {
     shared: Arc<AdapterShared>,
-    /// Every device of an adapter shares its context, so each submission binds its own queue's.
-    main_vao: glow::VertexArray,
     draw_fbo: glow::Framebuffer,
     copy_fbo: glow::Framebuffer,
     /// Shader program used to clear the screen for [`Workarounds::MESA_I915_SRGB_SHADER_CLEAR`]
@@ -377,7 +387,6 @@ pub struct Queue {
 impl Drop for Queue {
     fn drop(&mut self) {
         let gl = &self.shared.context.lock();
-        unsafe { gl.delete_vertex_array(self.main_vao) };
         unsafe { gl.delete_framebuffer(self.draw_fbo) };
         unsafe { gl.delete_framebuffer(self.copy_fbo) };
         unsafe { gl.delete_buffer(self.zero_buffer) };
