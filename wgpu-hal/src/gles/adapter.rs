@@ -694,7 +694,9 @@ impl super::Adapter {
             super::PrivateCapabilities::GET_BUFFER_SUB_DATA,
             cfg!(any(webgl, Emscripten)) || full_ver.is_some(),
         );
-        let color_buffer_float = extensions.contains("GL_EXT_color_buffer_float")
+        // Desktop GL renders to float formats since 3.0, and a core profile lists no extension for it.
+        let color_buffer_float = full_ver.is_some()
+            || extensions.contains("GL_EXT_color_buffer_float")
             || extensions.contains("GL_ARB_color_buffer_float")
             || extensions.contains("EXT_color_buffer_float");
         let color_buffer_half_float = extensions.contains("GL_EXT_color_buffer_half_float")
