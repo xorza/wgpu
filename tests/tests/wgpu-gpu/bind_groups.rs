@@ -2,7 +2,8 @@ use std::num::NonZeroU64;
 
 use wgpu::{util::DeviceExt, BufferUsages, PollType};
 use wgpu_test::{
-    apply, gpu_test, GpuTestConfiguration, GpuTestInitializer, TestParameters, TestingContext,
+    apply, fail, gpu_test, valid, GpuTestConfiguration, GpuTestInitializer, TestParameters,
+    TestingContext,
 };
 
 pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
@@ -15,6 +16,7 @@ pub fn all_tests(vec: &mut Vec<GpuTestInitializer>) {
         BIND_GROUP_WITH_MAX_BINDING_INDEX,
         BIND_GROUP_STAGE_ORDER,
         BIND_GROUP_ABOVE_PIPELINE_LAYOUT_GAP,
+        STORAGE_BUFFER_IN_VERTEX_SHADER,
     ]);
 }
 
@@ -644,3 +646,88 @@ async fn bind_group_above_pipeline_layout_gap(ctx: TestingContext) {
 static BIND_GROUP_ABOVE_PIPELINE_LAYOUT_GAP: GpuTestConfiguration = GpuTestConfiguration::new()
     .parameters(TestParameters::default().test_features_limits())
     .run_async(bind_group_above_pipeline_layout_gap);
+
+/// Without `VERTEX_STORAGE` the layout is refused. With it the pipeline has to work.
+#[apply(gpu_test!)]
+static STORAGE_BUFFER_IN_VERTEX_SHADER: GpuTestConfiguration = GpuTestConfiguration::new()
+    .parameters(TestParameters::default().limits(wgpu::Limits::downlevel_defaults()))
+    .run_sync(|ctx| {
+        let create_layout = || {
+            ctx.device
+                .create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                    label: None,
+                    entries: &[wgpu::BindGroupLayoutEntry {
+                        binding: 0,
+                        visibility: wgpu::ShaderStages::VERTEX,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Storage { read_only: true },
+                            has_dynamic_offset: false,
+                            min_binding_size: None,
+                        },
+                        count: None,
+                    }],
+                })
+        };
+
+        if !ctx
+            .adapter_downlevel_capabilities
+            .flags
+            .contains(wgpu::DownlevelFlags::VERTEX_STORAGE)
+        {
+            fail(&ctx.device, create_layout, Some("VERTEX_STORAGE"));
+            return;
+        }
+
+        valid(&ctx.device, || {
+            let bind_group_layout = create_layout();
+            let module = ctx
+                .device
+                .create_shader_module(wgpu::ShaderModuleDescriptor {
+                    label: None,
+                    source: wgpu::ShaderSource::Wgsl(
+                        "
+                        @group(0) @binding(0)
+                        var<storage, read> positions: array<vec4<f32>>;
+
+                        @vertex fn vs(@builtin(vertex_index) index: u32) -> @builtin(position) vec4<f32> {
+                            return positions[index];
+                        }
+
+                        @fragment fn fs() -> @location(0) vec4<f32> {
+                            return vec4<f32>(1.0);
+                        }
+                        "
+                        .into(),
+                    ),
+                });
+            let layout = ctx
+                .device
+                .create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+                    label: None,
+                    bind_group_layouts: &[Some(&bind_group_layout)],
+                    immediate_size: 0,
+                });
+            ctx.device
+                .create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: None,
+                    layout: Some(&layout),
+                    vertex: wgpu::VertexState {
+                        module: &module,
+                        entry_point: None,
+                        compilation_options: Default::default(),
+                        buffers: &[],
+                    },
+                    primitive: Default::default(),
+                    depth_stencil: None,
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &module,
+                        entry_point: None,
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::TextureFormat::Rgba8Unorm.into())],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+        });
+    });

@@ -321,19 +321,7 @@ impl super::Adapter {
         let is_angle = renderer.contains("ANGLE");
 
         let vertex_shader_storage_blocks = if supports_storage {
-            let value =
-                (unsafe { gl.get_parameter_i32(glow::MAX_VERTEX_SHADER_STORAGE_BLOCKS) } as u32);
-
-            if value == 0 && extensions.contains("GL_ARB_shader_storage_buffer_object") {
-                // The driver for AMD Radeon HD 5870 returns zero here, so assume the value matches the compute shader storage block count.
-                // Windows doesn't recognize `GL_MAX_VERTEX_ATTRIB_STRIDE`.
-                let new = (unsafe { gl.get_parameter_i32(glow::MAX_COMPUTE_SHADER_STORAGE_BLOCKS) }
-                    as u32);
-                log::debug!("Max vertex shader storage blocks is zero, but GL_ARB_shader_storage_buffer_object is specified. Assuming the compute value {new}");
-                new
-            } else {
-                value
-            }
+            (unsafe { gl.get_parameter_i32(glow::MAX_VERTEX_SHADER_STORAGE_BLOCKS) } as u32)
         } else {
             0
         };
@@ -358,18 +346,6 @@ impl super::Adapter {
             0
         };
         let max_element_index = unsafe { gl.get_parameter_i32(glow::MAX_ELEMENT_INDEX) } as u32;
-
-        // WORKAROUND: In order to work around an issue with GL on RPI4 and similar, we ignore a
-        // zero vertex ssbo count if there are vertex sstos. (more info:
-        // https://github.com/gfx-rs/wgpu/pull/1607#issuecomment-874938961) The hardware does not
-        // want us to write to these SSBOs, but GLES cannot express that. We detect this case and
-        // disable writing to SSBOs.
-        let vertex_ssbo_false_zero =
-            vertex_shader_storage_blocks == 0 && vertex_shader_storage_textures != 0;
-        if vertex_ssbo_false_zero {
-            // We only care about fragment here as the 0 is a lie.
-            log::debug!("Max vertex shader SSBO == 0 and SSTO != 0. Interpreting as false zero.");
-        }
 
         let max_storage_buffers_per_shader_stage = if vertex_shader_storage_blocks == 0 {
             fragment_shader_storage_blocks
@@ -411,7 +387,7 @@ impl super::Adapter {
             wgt::DownlevelFlags::VERTEX_STORAGE,
             max_storage_block_size != 0
                 && max_storage_buffers_per_shader_stage != 0
-                && (vertex_shader_storage_blocks != 0 || vertex_ssbo_false_zero),
+                && vertex_shader_storage_blocks != 0,
         );
         downlevel_flags.set(wgt::DownlevelFlags::FRAGMENT_STORAGE, supports_storage);
         if extensions.contains("EXT_texture_filter_anisotropic")
