@@ -3605,13 +3605,7 @@ impl<'a, W: Write> ModuleWriter<'a, W> {
                             return Err(Error::UnsupportedExternal("packUnorm2x16".to_owned()));
                         }
                     }
-                    Mf::Pack2x16float => {
-                        if self.options.version.supports_pack_unpack_half_2x16() {
-                            "packHalf2x16"
-                        } else {
-                            return Err(Error::UnsupportedExternal("packHalf2x16".to_owned()));
-                        }
-                    }
+                    Mf::Pack2x16float => "packHalf2x16",
 
                     fun @ (Mf::Pack4xI8 | Mf::Pack4xU8 | Mf::Pack4xI8Clamp | Mf::Pack4xU8Clamp) => {
                         let was_signed = matches!(fun, Mf::Pack4xI8 | Mf::Pack4xI8Clamp);
@@ -3650,13 +3644,7 @@ impl<'a, W: Write> ModuleWriter<'a, W> {
                         return Ok(());
                     }
                     // data unpacking
-                    Mf::Unpack2x16float => {
-                        if self.options.version.supports_pack_unpack_half_2x16() {
-                            "unpackHalf2x16"
-                        } else {
-                            return Err(Error::UnsupportedExternal("unpackHalf2x16".into()));
-                        }
-                    }
+                    Mf::Unpack2x16float => "unpackHalf2x16",
                     Mf::Unpack2x16snorm => {
                         if self.options.version.supports_pack_unpack_snorm_2x16() {
                             "unpackSnorm2x16"
