@@ -66,8 +66,13 @@ impl GraphicsReset {
             return Ok(());
         }
         log::error!("The OpenGL context was lost to a GPU reset, status 0x{status:X}");
+        Err(self.lose())
+    }
+
+    /// Marks the context as lost for everything that uses it.
+    pub(super) fn lose(&self) -> crate::DeviceError {
         self.lost.store(true, Ordering::Release);
-        Err(crate::DeviceError::Lost)
+        crate::DeviceError::Lost
     }
 }
 

@@ -690,6 +690,7 @@ impl crate::Instance for Instance {
             presentable: true,
             swapchain: RwLock::new(None),
             srgb_capable: self.srgb_capable,
+            present_failed: AtomicBool::new(false),
         })
     }
 
@@ -785,6 +786,8 @@ pub struct Surface {
     pub(super) presentable: bool,
     swapchain: RwLock<Option<Swapchain>>,
     srgb_capable: bool,
+    /// Told by the next acquire, as `wgpu` drops the status of a present.
+    present_failed: AtomicBool,
 }
 
 unsafe impl Send for Surface {}
@@ -797,27 +800,31 @@ impl Surface {
         context: &AdapterContext,
         _damage_rects: &[wgt::Rect<u32>],
     ) -> Result<(), crate::SurfaceError> {
+        unsafe { self.swap(context) }.map_err(|error| {
+            log::error!("Failed to present: {error}");
+            match context.check_reset(&context.lock()) {
+                Ok(()) => {
+                    self.present_failed.store(true, Ordering::Release);
+                    crate::SurfaceError::Lost
+                }
+                Err(lost) => lost.into(),
+            }
+        })
+    }
+
+    unsafe fn swap(&self, context: &AdapterContext) -> windows::core::Result<()> {
         let swapchain = self.swapchain.read();
         let sc = swapchain.as_ref().unwrap();
         let dc = unsafe { Gdi::GetDC(Some(self.window)) };
         if dc.is_invalid() {
-            log::error!(
-                "unable to get the device context from window: {}",
-                Error::from_thread()
-            );
-            return Err(crate::SurfaceError::Other(
-                "unable to get the device context from window",
-            ));
+            return Err(Error::from_thread());
         }
         let dc = DeviceContextHandle {
             device: dc,
             window: self.window,
         };
 
-        let gl = context.lock_with_dc(dc.device).map_err(|e| {
-            log::error!("unable to make the OpenGL context current for surface: {e}",);
-            crate::SurfaceError::Other("unable to make the OpenGL context current for surface")
-        })?;
+        let gl = context.lock_with_dc(dc.device)?;
 
         unsafe { gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None) };
         unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(sc.framebuffer)) };
@@ -853,12 +860,7 @@ impl Surface {
         unsafe { gl.bind_renderbuffer(glow::RENDERBUFFER, None) };
         unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, None) };
 
-        if let Err(e) = unsafe { OpenGL::SwapBuffers(dc.device) } {
-            log::error!("unable to swap buffers: {e}");
-            return Err(crate::SurfaceError::Other("unable to swap buffers"));
-        }
-
-        Ok(())
+        unsafe { OpenGL::SwapBuffers(dc.device) }
     }
 
     pub fn supports_srgb(&self) -> bool {
@@ -986,6 +988,9 @@ impl crate::Surface for Surface {
         _timeout_ms: Option<Duration>,
         _fence: &super::Fence,
     ) -> Result<crate::AcquiredSurfaceTexture<super::Api>, crate::SurfaceError> {
+        if self.present_failed.load(Ordering::Acquire) {
+            return Err(crate::SurfaceError::Lost);
+        }
         let swapchain = self.swapchain.read();
         let sc = swapchain.as_ref().unwrap();
         let texture = super::Texture {

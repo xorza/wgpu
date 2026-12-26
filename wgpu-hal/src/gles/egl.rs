@@ -1,5 +1,5 @@
 use alloc::{string::String, sync::Arc, vec::Vec};
-use core::{ffi, mem::ManuallyDrop, ptr, time::Duration};
+use core::{ffi, mem::ManuallyDrop, ptr, sync::atomic::Ordering, time::Duration};
 
 use glow::HasContext;
 use hashbrown::HashMap;
@@ -1051,6 +1051,7 @@ impl crate::Instance for Instance {
             swapchain: RwLock::new(None),
             srgb_kind: inner.srgb_kind,
             swap_buffers_with_damage: inner.swap_buffers_with_damage,
+            present_failed: AtomicBool::new(false),
         })
     }
 
@@ -1178,6 +1179,8 @@ pub struct Surface {
     swapchain: RwLock<Option<Swapchain>>,
     srgb_kind: SrgbFrameBufferKind,
     swap_buffers_with_damage: Option<EglSwapBuffersWithDamageFun>,
+    /// Told by the next acquire, as `wgpu` drops the status of a present.
+    present_failed: AtomicBool,
 }
 
 unsafe impl Send for Surface {}
@@ -1190,24 +1193,65 @@ impl Surface {
         context: &AdapterContext,
         damage_rects: &[wgt::Rect<u32>],
     ) -> Result<(), crate::SurfaceError> {
-        let gl = unsafe { context.get_without_egl_lock() };
         let swapchain = self.swapchain.read();
         let sc = swapchain.as_ref().ok_or(crate::SurfaceError::Other(
             "Surface has no swap-chain configured",
         ))?;
 
-        self.egl
-            .instance
-            .make_current(
-                self.egl.display,
-                Some(sc.surface),
-                Some(sc.surface),
-                Some(self.egl.raw),
-            )
-            .map_err(|e| {
-                log::error!("make_current(surface) failed: {e}");
-                crate::SurfaceError::Lost
-            })?;
+        let result = {
+            let gl = unsafe { context.get_without_egl_lock() };
+            let swapped = unsafe { self.swap(&gl, sc, damage_rects) };
+            let released = self
+                .egl
+                .instance
+                .make_current(self.egl.display, None, None, None);
+            swapped.and(released)
+        };
+        result.map_err(|error| {
+            log::error!("Failed to present: {error}");
+            if matches!(error, khronos_egl::Error::ContextLost) {
+                return context.reset.lose().into();
+            }
+            match context.check_reset(&context.lock()) {
+                Ok(()) => {
+                    #[cfg(unix)]
+                    if let raw_window_handle::RawWindowHandle::Wayland(handle) =
+                        self.raw_window_handle
+                    {
+                        // The swap would have committed the surface. The application may wait for a
+                        // frame callback, which comes only after a commit.
+                        const WL_SURFACE_COMMIT: u32 = 6;
+                        unsafe {
+                            wayland_sys::ffi_dispatch!(
+                                wayland_sys::client::wayland_client_handle(),
+                                wl_proxy_marshal_array,
+                                handle.surface.as_ptr().cast(),
+                                WL_SURFACE_COMMIT,
+                                ptr::null_mut(),
+                            )
+                        };
+                    }
+                    self.present_failed.store(true, Ordering::Release);
+                    crate::SurfaceError::Lost
+                }
+                Err(lost) => lost.into(),
+            }
+        })
+    }
+
+    /// Leaves the context current on the surface.
+    unsafe fn swap(
+        &self,
+        gl: &glow::Context,
+        sc: &Swapchain,
+        damage_rects: &[wgt::Rect<u32>],
+    ) -> Result<(), khronos_egl::Error> {
+        self.egl.instance.make_current(
+            self.egl.display,
+            Some(sc.surface),
+            Some(sc.surface),
+            Some(self.egl.raw),
+        )?;
 
         unsafe { gl.disable(glow::SCISSOR_TEST) };
         unsafe { gl.color_mask(true, true, true, true) };
@@ -1269,30 +1313,16 @@ impl Surface {
                     )
                 };
                 if ok == khronos_egl::FALSE {
-                    log::error!("swap_buffers_with_damage failed");
-                    return Err(crate::SurfaceError::Lost);
+                    return Err(self
+                        .egl
+                        .instance
+                        .get_error()
+                        .unwrap_or(khronos_egl::Error::BadSurface));
                 }
+                Ok(())
             }
-            _ => {
-                self.egl
-                    .instance
-                    .swap_buffers(self.egl.display, sc.surface)
-                    .map_err(|e| {
-                        log::error!("swap_buffers failed: {e}");
-                        crate::SurfaceError::Lost
-                        // TODO: should we unset the current context here?
-                    })?;
-            }
+            _ => self.egl.instance.swap_buffers(self.egl.display, sc.surface),
         }
-        self.egl
-            .instance
-            .make_current(self.egl.display, None, None, None)
-            .map_err(|e| {
-                log::error!("make_current(null) failed: {e}");
-                crate::SurfaceError::Lost
-            })?;
-
-        Ok(())
     }
 
     unsafe fn unconfigure_impl(
@@ -1549,6 +1579,9 @@ impl crate::Surface for Surface {
         _timeout_ms: Option<Duration>, //TODO
         _fence: &super::Fence,
     ) -> Result<crate::AcquiredSurfaceTexture<super::Api>, crate::SurfaceError> {
+        if self.present_failed.load(Ordering::Acquire) {
+            return Err(crate::SurfaceError::Lost);
+        }
         let swapchain = self.swapchain.read();
         let sc = swapchain.as_ref().ok_or(crate::SurfaceError::Other(
             "Surface has no swap-chain configured",
