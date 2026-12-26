@@ -66,8 +66,13 @@ impl GraphicsReset {
             return Ok(());
         }
         log::error!("The OpenGL context was lost to a GPU reset, status 0x{status:X}");
+        Err(self.lose())
+    }
+
+    /// Marks the context as lost for everything that uses it.
+    pub(super) fn lose(&self) -> crate::DeviceError {
         self.lost.store(true, Ordering::Release);
-        Err(crate::DeviceError::Lost)
+        crate::DeviceError::Lost
     }
 }
 
@@ -98,8 +103,8 @@ mod tests {
         const KHR: &str = "GL_KHR_robustness";
         const ARB: &str = "GL_ARB_robustness";
         const EXT: &str = "GL_EXT_robustness";
-        let cases: [((bool, u32, u32), &[&str], Option<&str>); 9] = [
-            ((false, 4, 5), &[], Some("glGetGraphicsResetStatus")),
+        let cases = [
+            ((false, 4, 5), &[][..], Some("glGetGraphicsResetStatus")),
             ((false, 4, 4), &[], None),
             ((false, 3, 3), &[KHR, ARB], Some("glGetGraphicsResetStatus")),
             ((false, 3, 3), &[ARB], Some("glGetGraphicsResetStatusARB")),

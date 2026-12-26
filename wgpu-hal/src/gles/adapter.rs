@@ -1156,7 +1156,7 @@ impl crate::Adapter for super::Adapter {
         }
 
         let zero_buffer =
-            unsafe { gl.create_buffer() }.map_err(|_| crate::DeviceError::OutOfMemory)?;
+            unsafe { gl.create_buffer() }.map_err(|_| self.shared.context.creation_error(gl))?;
         unsafe { gl.bind_buffer(glow::COPY_READ_BUFFER, Some(zero_buffer)) };
         let zeroes = vec![0u8; super::ZERO_BUFFER_SIZE];
         unsafe { gl.buffer_data_u8_slice(glow::COPY_READ_BUFFER, &zeroes, glow::STATIC_DRAW) };
@@ -1188,9 +1188,9 @@ impl crate::Adapter for super::Adapter {
             queue: super::Queue {
                 shared: Arc::clone(&self.shared),
                 draw_fbo: unsafe { gl.create_framebuffer() }
-                    .map_err(|_| crate::DeviceError::OutOfMemory)?,
+                    .map_err(|_| self.shared.context.creation_error(gl))?,
                 copy_fbo: unsafe { gl.create_framebuffer() }
-                    .map_err(|_| crate::DeviceError::OutOfMemory)?,
+                    .map_err(|_| self.shared.context.creation_error(gl))?,
                 shader_clear_program,
                 zero_buffer,
                 temp_query_results: Mutex::new(Vec::new()),

@@ -1195,7 +1195,7 @@ impl Surface {
         result.map_err(|error| {
             log::error!("Failed to present: {error}");
             if matches!(error, khronos_egl::Error::ContextLost) {
-                return crate::DeviceError::Lost.into();
+                return context.reset.lose().into();
             }
             match context.check_reset(&context.lock()) {
                 Ok(()) => {
