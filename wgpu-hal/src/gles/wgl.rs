@@ -22,7 +22,7 @@ use glutin_wgl_sys::wgl_extra::{
 };
 use hashbrown::HashSet;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
-use wgpu_sync::{atomic::AtomicBool, Lazy, Mutex, MutexGuard, RwLock};
+use wgpu_sync::{atomic::AtomicBool, Lazy, Mutex, ReentrantMutex, ReentrantMutexGuard, RwLock};
 use wgt::InstanceFlags;
 use windows::{
     core::{Error, PCSTR},
@@ -34,16 +34,12 @@ use windows::{
     },
 };
 
-use super::graphics_reset::GraphicsReset;
-
-/// The amount of time to wait while trying to obtain a lock to the adapter context. Longer than
-/// the 2 seconds Windows takes to reset a hung GPU, as the thread that waits for it holds the lock.
-const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 6;
+use super::{context_lock::lock_context, graphics_reset::GraphicsReset};
 
 /// A wrapper around a `[`glow::Context`]` and the required WGL context that uses locking to
 /// guarantee exclusive access when shared with multiple threads.
 pub struct AdapterContext {
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<ReentrantMutex<Inner>>,
     reset: GraphicsReset,
 }
 
@@ -56,7 +52,7 @@ impl AdapterContext {
     }
 
     pub fn raw_context(&self) -> *mut c_void {
-        match self.inner.lock().context {
+        match lock_context(&self.inner).context {
             Some(ref wgl) => wgl.context.0,
             None => ptr::null_mut(),
         }
@@ -66,12 +62,7 @@ impl AdapterContext {
     /// do rendering.
     #[track_caller]
     pub fn lock(&self) -> AdapterContextLock<'_> {
-        let inner = self
-            .inner
-            // Don't lock forever. If it takes longer than this to get the lock we've got a
-            // deadlock and should panic to show where we got stuck
-            .try_lock_for(Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS))
-            .expect("Could not lock adapter context. This is most-likely a deadlock.");
+        let inner = lock_context(&self.inner);
 
         if let Some(wgl) = &inner.context {
             wgl.make_current(inner.device.dc).unwrap()
@@ -92,10 +83,7 @@ impl AdapterContext {
     /// when `make_current` fails.
     #[track_caller]
     fn lock_with_dc(&self, device: Gdi::HDC) -> windows::core::Result<AdapterContextLock<'_>> {
-        let inner = self
-            .inner
-            .try_lock_for(Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS))
-            .expect("Could not lock adapter context. This is most-likely a deadlock.");
+        let inner = lock_context(&self.inner);
 
         if let Some(wgl) = &inner.context {
             wgl.make_current(device)?;
@@ -107,7 +95,7 @@ impl AdapterContext {
 
 /// A guard containing a lock to an [`AdapterContext`], while the GL context is kept current.
 pub struct AdapterContextLock<'a> {
-    inner: MutexGuard<'a, Inner>,
+    inner: ReentrantMutexGuard<'a, Inner>,
 }
 
 impl<'a> core::ops::Deref for AdapterContextLock<'a> {
@@ -197,7 +185,7 @@ unsafe impl Sync for Inner {}
 pub struct Instance {
     srgb_capable: bool,
     options: wgt::GlBackendOptions,
-    inner: Arc<Mutex<Inner>>,
+    inner: Arc<ReentrantMutex<Inner>>,
     reset: GraphicsReset,
 }
 
@@ -656,7 +644,7 @@ impl crate::Instance for Instance {
         })?;
 
         Ok(Instance {
-            inner: Arc::new(Mutex::new(Inner {
+            inner: Arc::new(ReentrantMutex::new(Inner {
                 device,
                 gl,
                 context: Some(context),
@@ -726,7 +714,7 @@ impl super::Adapter {
         unsafe {
             Self::expose(
                 AdapterContext {
-                    inner: Arc::new(Mutex::new(Inner {
+                    inner: Arc::new(ReentrantMutex::new(Inner {
                         gl: ManuallyDrop::new(context),
                         device: create_instance_device().ok()?,
                         context: None,
@@ -808,8 +796,6 @@ impl Surface {
     }
 
     unsafe fn swap(&self, context: &AdapterContext) -> windows::core::Result<()> {
-        let swapchain = self.swapchain.read();
-        let sc = swapchain.as_ref().unwrap();
         let dc = unsafe { Gdi::GetDC(Some(self.window)) };
         if dc.is_invalid() {
             return Err(Error::from_thread());
@@ -820,6 +806,8 @@ impl Surface {
         };
 
         let gl = context.lock_with_dc(dc.device)?;
+        let swapchain = self.swapchain.read();
+        let sc = swapchain.as_ref().unwrap();
 
         unsafe { gl.bind_framebuffer(glow::DRAW_FRAMEBUFFER, None) };
         unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(sc.framebuffer)) };

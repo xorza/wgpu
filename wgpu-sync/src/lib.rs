@@ -53,6 +53,20 @@ pub type MutexGuard<'a, T> = lock_api::MutexGuard<'a, RawMutex, T>;
 /// A [`MappedMutexGuard`](lock_api::MappedMutexGuard) using [`RawMutex`] for its backing implementation.
 pub type MappedMutexGuard<'a, T> = lock_api::MappedMutexGuard<'a, RawMutex, T>;
 
+/// A [`ReentrantMutex`](lock_api::ReentrantMutex) using [`RawMutex`] for its backing implementation.
+#[cfg(feature = "std")]
+pub type ReentrantMutex<T> = lock_api::ReentrantMutex<RawMutex, parking_lot::RawThreadId, T>;
+
+/// A [`ReentrantMutexGuard`](lock_api::ReentrantMutexGuard) using [`RawMutex`] for its backing implementation.
+#[cfg(feature = "std")]
+pub type ReentrantMutexGuard<'a, T> =
+    lock_api::ReentrantMutexGuard<'a, RawMutex, parking_lot::RawThreadId, T>;
+
+/// A [`MappedReentrantMutexGuard`](lock_api::MappedReentrantMutexGuard) using [`RawMutex`] for its backing implementation.
+#[cfg(feature = "std")]
+pub type MappedReentrantMutexGuard<'a, T> =
+    lock_api::MappedReentrantMutexGuard<'a, RawMutex, parking_lot::RawThreadId, T>;
+
 /// A [`RwLock`](lock_api::RwLock) using [`RawRwLock`] for its backing implementation.
 pub type RwLock<T> = lock_api::RwLock<RawRwLock, T>;
 

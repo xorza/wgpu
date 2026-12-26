@@ -3,12 +3,12 @@ use core::{ffi, mem::ManuallyDrop, ptr, sync::atomic::Ordering, time::Duration};
 
 use glow::HasContext;
 use hashbrown::HashMap;
-use wgpu_sync::{atomic::AtomicBool, Lazy, MappedMutexGuard, Mutex, MutexGuard, RwLock};
+use wgpu_sync::{
+    atomic::AtomicBool, Lazy, MappedReentrantMutexGuard, Mutex, ReentrantMutex,
+    ReentrantMutexGuard, RwLock,
+};
 
-use super::graphics_reset::GraphicsReset;
-
-/// The amount of time to wait while trying to obtain a lock to the adapter context
-const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 6;
+use super::{context_lock::lock_context, graphics_reset::GraphicsReset};
 
 const EGL_CONTEXT_FLAGS_KHR: i32 = 0x30FC;
 const EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR: i32 = 0x0001;
@@ -213,7 +213,7 @@ impl EglContext {
 /// exclusive access when shared with multiple threads.
 #[derive(Debug)]
 pub struct AdapterContext {
-    glow: Mutex<ManuallyDrop<glow::Context>>,
+    glow: ReentrantMutex<ManuallyDrop<glow::Context>>,
     egl: Option<EglContext>,
     reset: GraphicsReset,
 }
@@ -288,7 +288,7 @@ struct EglContextLock<'a> {
 /// A guard containing a lock to an [`AdapterContext`], while the GL context is kept current.
 #[expect(missing_debug_implementations)]
 pub struct AdapterContextLock<'a> {
-    glow: MutexGuard<'a, ManuallyDrop<glow::Context>>,
+    glow: ReentrantMutexGuard<'a, ManuallyDrop<glow::Context>>,
     egl: Option<EglContextLock<'a>>,
 }
 
@@ -327,24 +327,16 @@ impl AdapterContext {
     ///
     /// > **Note:** Calling this function **will** still lock the [`glow::Context`] which adds an
     /// > extra safe-guard against accidental concurrent access to the context.
-    pub unsafe fn get_without_egl_lock(&self) -> MappedMutexGuard<'_, glow::Context> {
-        let guard = self
-            .glow
-            .try_lock_for(Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS))
-            .expect("Could not lock adapter context. This is most-likely a deadlock.");
-        MutexGuard::map(guard, |glow| &mut **glow)
+    #[track_caller]
+    pub unsafe fn get_without_egl_lock(&self) -> MappedReentrantMutexGuard<'_, glow::Context> {
+        ReentrantMutexGuard::map(lock_context(&self.glow), |glow| &**glow)
     }
 
     /// Obtain a lock to the EGL context and get handle to the [`glow::Context`] that can be used to
     /// do rendering.
     #[track_caller]
     pub fn lock<'a>(&'a self) -> AdapterContextLock<'a> {
-        let glow = self
-            .glow
-            // Don't lock forever. If it takes longer than 1 second to get the lock we've got a
-            // deadlock and should panic to show where we got stuck
-            .try_lock_for(Duration::from_secs(CONTEXT_LOCK_TIMEOUT_SECS))
-            .expect("Could not lock adapter context. This is most-likely a deadlock.");
+        let glow = lock_context(&self.glow);
 
         let egl = self.egl.as_ref().map(|egl| {
             egl.make_current();
@@ -1088,7 +1080,7 @@ impl crate::Instance for Instance {
         unsafe {
             super::Adapter::expose(
                 AdapterContext {
-                    glow: Mutex::new(gl),
+                    glow: ReentrantMutex::new(gl),
                     // ERROR: Copying owned reference handles here, be careful to not drop them!
                     egl: Some(inner.egl.clone()),
                     reset,
@@ -1119,7 +1111,7 @@ impl super::Adapter {
         unsafe {
             Self::expose(
                 AdapterContext {
-                    glow: Mutex::new(ManuallyDrop::new(context)),
+                    glow: ReentrantMutex::new(ManuallyDrop::new(context)),
                     egl: None,
                     reset,
                 },

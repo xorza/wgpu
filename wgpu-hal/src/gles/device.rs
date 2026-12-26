@@ -2243,11 +2243,8 @@ unsafe impl Send for super::Device {}
 
 /// Longest single `glClientWaitSync` call, in nanoseconds.
 ///
-/// A chunk must stay well below the 1 s timeout after which the WGL context lock
-/// panics (`gles/wgl.rs`), so that a slow fence makes the wait release the
-/// context often enough for another thread to acquire it. EGL allows 6 s. A
-/// shorter chunk only costs more `client_wait_sync` calls while a fence is slow;
-/// it changes nothing on the fast path.
+/// Another thread can take the context only between two chunks. A shorter chunk only costs more
+/// `client_wait_sync` calls while a fence is slow; it changes nothing on the fast path.
 const MAX_WAIT_CHUNK_NS: u32 = 500_000_000;
 
 /// Timeout for the next `glClientWaitSync`, or `None` once `timeout` has passed.
