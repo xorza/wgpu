@@ -3,7 +3,9 @@ use core::{ffi, mem::ManuallyDrop, ptr, time::Duration};
 
 use glow::HasContext;
 use hashbrown::HashMap;
-use wgpu_sync::{Lazy, MappedMutexGuard, Mutex, MutexGuard, RwLock};
+use wgpu_sync::{atomic::AtomicBool, Lazy, MappedMutexGuard, Mutex, MutexGuard, RwLock};
+
+use super::graphics_reset::GraphicsReset;
 
 /// The amount of time to wait while trying to obtain a lock to the adapter context
 const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 6;
@@ -11,6 +13,7 @@ const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 6;
 const EGL_CONTEXT_FLAGS_KHR: i32 = 0x30FC;
 const EGL_CONTEXT_OPENGL_DEBUG_BIT_KHR: i32 = 0x0001;
 const EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT: i32 = 0x30BF;
+const EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT: i32 = 0x3138;
 const EGL_PLATFORM_WAYLAND_KHR: u32 = 0x31D8;
 const EGL_PLATFORM_X11_KHR: u32 = 0x31D5;
 const EGL_PLATFORM_XCB_EXT: u32 = 0x31DC;
@@ -230,6 +233,7 @@ impl EglContext {
 pub struct AdapterContext {
     glow: Mutex<ManuallyDrop<glow::Context>>,
     egl: Option<EglContext>,
+    reset: GraphicsReset,
 }
 
 unsafe impl Sync for AdapterContext {}
@@ -325,6 +329,11 @@ impl<'a> Drop for AdapterContextLock<'a> {
 }
 
 impl AdapterContext {
+    /// Returns an error once a reset of the GPU lost the context.
+    pub(super) fn check_reset(&self, _current: &glow::Context) -> Result<(), crate::DeviceError> {
+        unsafe { self.reset.check() }
+    }
+
     /// Get's the [`glow::Context`] without waiting for a lock
     ///
     /// # Safety
@@ -378,6 +387,7 @@ struct Inner {
     /// Method by which the framebuffer should support srgb
     srgb_kind: SrgbFrameBufferKind,
     swap_buffers_with_damage: Option<EglSwapBuffersWithDamageFun>,
+    context_lost: Arc<AtomicBool>,
 }
 
 #[cfg(send_sync)]
@@ -559,84 +569,71 @@ impl Inner {
         gles_context_attributes.extend(&context_attributes);
 
         let context = {
-            #[derive(Copy, Clone)]
-            enum Robustness {
-                Core,
-                Ext,
+            let mut robustness: Vec<(&str, &[khronos_egl::Int])> = Vec::new();
+            if version >= (1, 5) {
+                robustness.push((
+                    "+robust access, +reset notification",
+                    &[
+                        khronos_egl::CONTEXT_OPENGL_ROBUST_ACCESS,
+                        khronos_egl::TRUE as _,
+                        khronos_egl::CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY,
+                        khronos_egl::LOSE_CONTEXT_ON_RESET,
+                    ],
+                ));
             }
-
-            let robustness = if version >= (1, 5) {
-                Some(Robustness::Core)
-            } else if display_extensions.contains("EGL_EXT_create_context_robustness") {
-                Some(Robustness::Ext)
-            } else {
-                None
-            };
+            if display_extensions.contains("EGL_EXT_create_context_robustness") {
+                robustness.push((
+                    "+robust access EXT, +reset notification EXT",
+                    &[
+                        EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT,
+                        khronos_egl::TRUE as _,
+                        EGL_CONTEXT_OPENGL_RESET_NOTIFICATION_STRATEGY_EXT,
+                        khronos_egl::LOSE_CONTEXT_ON_RESET,
+                    ],
+                ));
+            }
+            if version >= (1, 5) {
+                robustness.push((
+                    "+robust access",
+                    &[
+                        khronos_egl::CONTEXT_OPENGL_ROBUST_ACCESS,
+                        khronos_egl::TRUE as _,
+                    ],
+                ));
+            }
+            if display_extensions.contains("EGL_EXT_create_context_robustness") {
+                robustness.push((
+                    "+robust access EXT",
+                    &[EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT, khronos_egl::TRUE as _],
+                ));
+            }
 
             let create_context = |api, base_attributes: &[khronos_egl::Int]| {
                 egl.bind_api(api)?;
 
-                let mut robustness = robustness;
-                loop {
-                    let robustness_attributes = match robustness {
-                        Some(Robustness::Core) => {
-                            vec![
-                                khronos_egl::CONTEXT_OPENGL_ROBUST_ACCESS,
-                                khronos_egl::TRUE as _,
-                                khronos_egl::NONE,
-                            ]
-                        }
-                        Some(Robustness::Ext) => {
-                            vec![
-                                EGL_CONTEXT_OPENGL_ROBUST_ACCESS_EXT,
-                                khronos_egl::TRUE as _,
-                                khronos_egl::NONE,
-                            ]
-                        }
-                        None => vec![khronos_egl::NONE],
-                    };
-
-                    let mut context_attributes = base_attributes.to_vec();
-                    context_attributes.extend(&robustness_attributes);
-
-                    match egl.create_context(display, config, None, &context_attributes) {
+                let create = |robustness_attributes: &[khronos_egl::Int]| {
+                    let attributes =
+                        [base_attributes, robustness_attributes, &[khronos_egl::NONE]].concat();
+                    egl.create_context(display, config, None, &attributes)
+                };
+                for &(name, robustness_attributes) in &robustness {
+                    match create(robustness_attributes) {
                         Ok(context) => {
-                            match robustness {
-                                Some(Robustness::Core) => {
-                                    log::debug!("\tEGL context: +robust access");
-                                }
-                                Some(Robustness::Ext) => {
-                                    log::debug!("\tEGL context: +robust access EXT");
-                                }
-                                None => {
-                                    log::debug!("\tEGL context: -robust access");
-                                }
-                            }
+                            log::debug!("\tEGL context: {name}");
                             return Ok(context);
                         }
-
                         // Robust access context creation can fail with different error codes
                         // depending on the EGL path. Retry with a lower robustness level.
                         Err(
                             khronos_egl::Error::BadAttribute
                             | khronos_egl::Error::BadMatch
                             | khronos_egl::Error::BadConfig,
-                        ) if robustness.is_some() => {
-                            robustness = match robustness {
-                                Some(Robustness::Core)
-                                    if display_extensions
-                                        .contains("EGL_EXT_create_context_robustness") =>
-                                {
-                                    Some(Robustness::Ext)
-                                }
-                                _ => None,
-                            };
-                            continue;
-                        }
-
+                        ) => {}
                         Err(e) => return Err(e),
                     }
                 }
+                log::debug!("\tEGL context: -robust access");
+                create(&[])
             };
 
             let result = if supports_opengl {
@@ -697,6 +694,7 @@ impl Inner {
             config,
             srgb_kind,
             swap_buffers_with_damage,
+            context_lost: Arc::default(),
         })
     }
 }
@@ -1064,14 +1062,17 @@ impl crate::Instance for Instance {
         let inner = self.inner.lock();
         inner.egl.make_current();
 
-        let mut gl = unsafe {
-            glow::Context::from_loader_function(|name| {
-                inner
-                    .egl
-                    .instance
-                    .get_proc_address(name)
-                    .map_or(ptr::null(), |p| p as *const _)
-            })
+        let load = |name: &str| {
+            inner
+                .egl
+                .instance
+                .get_proc_address(name)
+                .map_or(ptr::null(), |p| p as *const ffi::c_void)
+        };
+        let loaded = unsafe { GraphicsReset::load(Arc::clone(&inner.context_lost), load) };
+        let Some((mut gl, reset)) = loaded else {
+            inner.egl.unmake_current();
+            return Vec::new();
         };
 
         // In contrast to OpenGL ES, OpenGL requires explicitly enabling sRGB conversions,
@@ -1104,6 +1105,7 @@ impl crate::Instance for Instance {
                     glow: Mutex::new(gl),
                     // ERROR: Copying owned reference handles here, be careful to not drop them!
                     egl: Some(inner.egl.clone()),
+                    reset,
                 },
                 self.options.clone(),
             )
@@ -1127,12 +1129,13 @@ impl super::Adapter {
         fun: impl FnMut(&str) -> *const ffi::c_void,
         options: wgt::GlBackendOptions,
     ) -> Option<crate::ExposedAdapter<super::Api>> {
-        let context = unsafe { glow::Context::from_loader_function(fun) };
+        let (context, reset) = unsafe { GraphicsReset::load(Arc::default(), fun) }?;
         unsafe {
             Self::expose(
                 AdapterContext {
                     glow: Mutex::new(ManuallyDrop::new(context)),
                     egl: None,
+                    reset,
                 },
                 options,
             )
@@ -1482,7 +1485,7 @@ impl crate::Surface for Surface {
         let gl = &device.shared.context.lock();
         let renderbuffer = unsafe { gl.create_renderbuffer() }.map_err(|error| {
             log::error!("Internal swapchain renderbuffer creation failed: {error}");
-            crate::DeviceError::OutOfMemory
+            device.shared.context.creation_error(gl)
         })?;
         unsafe { gl.bind_renderbuffer(glow::RENDERBUFFER, Some(renderbuffer)) };
         unsafe {
@@ -1495,7 +1498,7 @@ impl crate::Surface for Surface {
         };
         let framebuffer = unsafe { gl.create_framebuffer() }.map_err(|error| {
             log::error!("Internal swapchain framebuffer creation failed: {error}");
-            crate::DeviceError::OutOfMemory
+            device.shared.context.creation_error(gl)
         })?;
         unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(framebuffer)) };
         unsafe {

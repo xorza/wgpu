@@ -2000,6 +2000,7 @@ impl crate::Queue for super::Queue {
             }
         }
 
+        shared.context.check_reset(gl)?;
         signal_fence.maintain(gl);
         signal_fence.signal(gl, signal_value)?;
 
@@ -2027,7 +2028,7 @@ impl crate::Queue for super::Queue {
     unsafe fn wait_for_idle(&self) -> Result<(), crate::DeviceError> {
         let gl = &self.shared.context.lock();
         unsafe { gl.finish() };
-        Ok(())
+        self.shared.context.check_reset(gl)
     }
 }
 

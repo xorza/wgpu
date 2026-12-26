@@ -5,9 +5,10 @@
 
 use alloc::{borrow::ToOwned as _, ffi::CString, string::String, sync::Arc, vec::Vec};
 use core::{
-    ffi::{c_int, c_void, CStr},
+    ffi::{c_void, CStr},
     mem::{self, ManuallyDrop},
     ptr,
+    sync::atomic::Ordering,
     time::Duration,
 };
 use std::{sync::mpsc::sync_channel, thread};
@@ -16,10 +17,12 @@ use glow::HasContext;
 use glutin_wgl_sys::wgl_extra::{
     Wgl, CONTEXT_CORE_PROFILE_BIT_ARB, CONTEXT_DEBUG_BIT_ARB, CONTEXT_FLAGS_ARB,
     CONTEXT_MAJOR_VERSION_ARB, CONTEXT_MINOR_VERSION_ARB, CONTEXT_PROFILE_MASK_ARB,
+    CONTEXT_RESET_NOTIFICATION_STRATEGY_ARB, CONTEXT_ROBUST_ACCESS_BIT_ARB,
+    LOSE_CONTEXT_ON_RESET_ARB,
 };
 use hashbrown::HashSet;
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
-use wgpu_sync::{Lazy, Mutex, MutexGuard, RwLock};
+use wgpu_sync::{atomic::AtomicBool, Lazy, Mutex, MutexGuard, RwLock};
 use wgt::InstanceFlags;
 use windows::{
     core::{Error, PCSTR},
@@ -31,6 +34,8 @@ use windows::{
     },
 };
 
+use super::graphics_reset::GraphicsReset;
+
 /// The amount of time to wait while trying to obtain a lock to the adapter context
 const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 1;
 
@@ -38,6 +43,7 @@ const CONTEXT_LOCK_TIMEOUT_SECS: u64 = 1;
 /// guarantee exclusive access when shared with multiple threads.
 pub struct AdapterContext {
     inner: Arc<Mutex<Inner>>,
+    reset: GraphicsReset,
 }
 
 #[cfg(send_sync)]
@@ -71,6 +77,11 @@ impl AdapterContext {
         };
 
         AdapterContextLock { inner }
+    }
+
+    /// Returns an error once a reset of the GPU lost the context.
+    pub(super) fn check_reset(&self, _current: &glow::Context) -> Result<(), crate::DeviceError> {
+        unsafe { self.reset.check() }
     }
 
     /// Obtain a lock to the WGL context and get handle to the [`glow::Context`] that can be used to
@@ -116,6 +127,8 @@ impl<'a> Drop for AdapterContextLock<'a> {
 
 struct WglContext {
     context: OpenGL::HGLRC,
+    /// Shared with [`GraphicsReset`].
+    lost: Arc<AtomicBool>,
 }
 
 impl WglContext {
@@ -133,6 +146,11 @@ impl WglContext {
 
 impl Drop for WglContext {
     fn drop(&mut self) {
+        // After a reset, AMD's driver hangs when it deletes any context but the first.
+        if self.lost.load(Ordering::Acquire) {
+            log::warn!("A lost WGL context is not deleted");
+            return;
+        }
         if let Err(e) = unsafe { OpenGL::wglDeleteContext(self.context) } {
             log::error!("failed to delete WGL context: {e}");
         }
@@ -179,6 +197,7 @@ pub struct Instance {
     srgb_capable: bool,
     options: wgt::GlBackendOptions,
     inner: Arc<Mutex<Inner>>,
+    reset: GraphicsReset,
 }
 
 #[cfg(send_sync)]
@@ -507,7 +526,11 @@ impl crate::Instance for Instance {
                     e,
                 )
             })?;
-        let context = WglContext { context };
+        let lost = Arc::new(AtomicBool::new(false));
+        let context = WglContext {
+            context,
+            lost: Arc::clone(&lost),
+        };
         context.make_current(dc).map_err(|e| {
             crate::InstanceError::with_source(
                 String::from("unable to set initial OpenGL context as current"),
@@ -523,16 +546,41 @@ impl crate::Instance for Instance {
 
         let context = if can_use_profile {
             let flags = if desc.flags.contains(InstanceFlags::DEBUG) {
-                CONTEXT_DEBUG_BIT_ARB as c_int
+                CONTEXT_DEBUG_BIT_ARB
             } else {
                 0
+            };
+            let create = |version: &[u32], robustness: &[u32], flags: u32| {
+                let profile = [
+                    CONTEXT_PROFILE_MASK_ARB,
+                    CONTEXT_CORE_PROFILE_BIT_ARB,
+                    CONTEXT_FLAGS_ARB,
+                    flags,
+                    0, // End of list
+                ];
+                let attributes = [version, robustness, &profile].concat();
+                let context = unsafe {
+                    extra.CreateContextAttribsARB(dc.0, ptr::null(), attributes.as_ptr().cast())
+                };
+                (!context.is_null()).then_some(context)
+            };
+            // Ask even without `WGL_ARB_create_context_robustness`: AMD's driver does not list it but
+            // accepts its attributes, and a driver that does not know them creates no context.
+            let create = |version: &[u32]| {
+                let robustness = [
+                    CONTEXT_RESET_NOTIFICATION_STRATEGY_ARB,
+                    LOSE_CONTEXT_ON_RESET_ARB,
+                ];
+                create(version, &robustness, flags | CONTEXT_ROBUST_ACCESS_BIT_ARB)
+                    .inspect(|_| log::debug!("\tWGL context: +robust access, +reset notification"))
+                    .or_else(|| create(version, &[], flags))
             };
             // Ask for an explicit version. Without one the requested version is 1.0, the
             // profile mask is ignored below 3.2, and any context compatible with 1.0 is a valid
             // answer: some drivers (e.g. the Parallels WDDM driver) then return a 2.1 context,
             // which is below the 3.3 we need. Take the newest core version the driver grants,
             // and only fall back to the version-less request if it grants none of them.
-            const VERSIONS: [(c_int, c_int); 8] = [
+            const VERSIONS: [(u32, u32); 8] = [
                 (4, 6),
                 (4, 5),
                 (4, 4),
@@ -542,41 +590,26 @@ impl crate::Instance for Instance {
                 (4, 0),
                 (3, 3),
             ];
-            let versioned = VERSIONS.iter().find_map(|&(major, minor)| {
-                let attributes = [
-                    CONTEXT_MAJOR_VERSION_ARB as c_int,
-                    major,
-                    CONTEXT_MINOR_VERSION_ARB as c_int,
-                    minor,
-                    CONTEXT_PROFILE_MASK_ARB as c_int,
-                    CONTEXT_CORE_PROFILE_BIT_ARB as c_int,
-                    CONTEXT_FLAGS_ARB as c_int,
-                    flags,
-                    0, // End of list
-                ];
-                let context = unsafe {
-                    extra.CreateContextAttribsARB(dc.0, ptr::null(), attributes.as_ptr())
-                };
-                (!context.is_null()).then_some(context)
-            });
-            let context = versioned.unwrap_or_else(|| {
-                let attributes = [
-                    CONTEXT_PROFILE_MASK_ARB as c_int,
-                    CONTEXT_CORE_PROFILE_BIT_ARB as c_int,
-                    CONTEXT_FLAGS_ARB as c_int,
-                    flags,
-                    0, // End of list
-                ];
-                unsafe { extra.CreateContextAttribsARB(dc.0, ptr::null(), attributes.as_ptr()) }
-            });
-            if context.is_null() {
+            let context = VERSIONS
+                .iter()
+                .find_map(|&(major, minor)| {
+                    create(&[
+                        CONTEXT_MAJOR_VERSION_ARB,
+                        major,
+                        CONTEXT_MINOR_VERSION_ARB,
+                        minor,
+                    ])
+                })
+                .or_else(|| create(&[]));
+            let Some(context) = context else {
                 return Err(crate::InstanceError::with_source(
                     String::from("unable to create OpenGL context"),
                     Error::from_thread(),
                 ));
-            }
+            };
             WglContext {
                 context: OpenGL::HGLRC(context.cast_mut()),
+                lost: Arc::clone(&lost),
             }
         } else {
             context
@@ -589,9 +622,10 @@ impl crate::Instance for Instance {
             )
         })?;
 
-        let mut gl = unsafe {
-            glow::Context::from_loader_function(|name| load_gl_func(name, Some(opengl_module)))
-        };
+        let load = |name: &str| load_gl_func(name, Some(opengl_module));
+        let (mut gl, reset) = unsafe { GraphicsReset::load(lost, load) }.ok_or_else(|| {
+            crate::InstanceError::new(String::from("the new OpenGL context is lost"))
+        })?;
 
         let extra = Wgl::load_with(|name| load_gl_func(name, None));
         let extensions = get_extensions(&extra, dc);
@@ -633,6 +667,7 @@ impl crate::Instance for Instance {
             })),
             options: desc.backend_options.gl.clone(),
             srgb_capable,
+            reset,
         })
     }
 
@@ -667,6 +702,7 @@ impl crate::Instance for Instance {
             super::Adapter::expose(
                 AdapterContext {
                     inner: self.inner.clone(),
+                    reset: self.reset.clone(),
                 },
                 self.options.clone(),
             )
@@ -690,7 +726,7 @@ impl super::Adapter {
         fun: impl FnMut(&str) -> *const c_void,
         options: wgt::GlBackendOptions,
     ) -> Option<crate::ExposedAdapter<super::Api>> {
-        let context = unsafe { glow::Context::from_loader_function(fun) };
+        let (context, reset) = unsafe { GraphicsReset::load(Arc::default(), fun) }?;
         unsafe {
             Self::expose(
                 AdapterContext {
@@ -699,6 +735,7 @@ impl super::Adapter {
                         device: create_instance_device().ok()?,
                         context: None,
                     })),
+                    reset,
                 },
                 options,
             )
@@ -870,7 +907,7 @@ impl crate::Surface for Surface {
 
         let renderbuffer = unsafe { gl.create_renderbuffer() }.map_err(|error| {
             log::error!("Internal swapchain renderbuffer creation failed: {error}");
-            crate::DeviceError::OutOfMemory
+            device.shared.context.creation_error(gl)
         })?;
         unsafe { gl.bind_renderbuffer(glow::RENDERBUFFER, Some(renderbuffer)) };
         unsafe {
@@ -884,7 +921,7 @@ impl crate::Surface for Surface {
 
         let framebuffer = unsafe { gl.create_framebuffer() }.map_err(|error| {
             log::error!("Internal swapchain framebuffer creation failed: {error}");
-            crate::DeviceError::OutOfMemory
+            device.shared.context.creation_error(gl)
         })?;
         unsafe { gl.bind_framebuffer(glow::READ_FRAMEBUFFER, Some(framebuffer)) };
         unsafe {

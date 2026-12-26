@@ -201,6 +201,8 @@ impl super::Adapter {
         backend_options: wgt::GlBackendOptions,
     ) -> Option<crate::ExposedAdapter<super::Api>> {
         let gl = context.lock();
+        #[cfg_attr(target_family = "wasm", allow(clippy::needless_borrow))]
+        context.check_reset(&gl).ok()?;
         let extensions = gl.supported_extensions();
 
         let (vendor_const, renderer_const) = if extensions.contains("WEBGL_debug_renderer_info") {
@@ -1077,7 +1079,7 @@ impl super::Adapter {
         gl: &glow::Context,
         es: bool,
     ) -> Option<ShaderClearProgram> {
-        let program = unsafe { gl.create_program() }.expect("Could not create shader program");
+        let program = unsafe { gl.create_program() }.ok()?;
         let vertex = unsafe {
             Self::compile_shader(
                 include_str!("./shaders/clear.vert"),
@@ -1132,8 +1134,8 @@ impl crate::Adapter for super::Adapter {
         let gl = &self.shared.context.lock();
         unsafe { gl.pixel_store_i32(glow::UNPACK_ALIGNMENT, 1) };
         unsafe { gl.pixel_store_i32(glow::PACK_ALIGNMENT, 1) };
-        let main_vao =
-            unsafe { gl.create_vertex_array() }.map_err(|_| crate::DeviceError::OutOfMemory)?;
+        let main_vao = unsafe { gl.create_vertex_array() }
+            .map_err(|_| self.shared.context.creation_error(gl))?;
         unsafe { gl.bind_vertex_array(Some(main_vao)) };
 
         // Desktop GL defaults to non-seamless cube sampling; ES 3.0+ and other backends are seamless by spec.
@@ -1142,7 +1144,7 @@ impl crate::Adapter for super::Adapter {
         }
 
         let zero_buffer =
-            unsafe { gl.create_buffer() }.map_err(|_| crate::DeviceError::OutOfMemory)?;
+            unsafe { gl.create_buffer() }.map_err(|_| self.shared.context.creation_error(gl))?;
         unsafe { gl.bind_buffer(glow::COPY_READ_BUFFER, Some(zero_buffer)) };
         let zeroes = vec![0u8; super::ZERO_BUFFER_SIZE];
         unsafe { gl.buffer_data_u8_slice(glow::COPY_READ_BUFFER, &zeroes, glow::STATIC_DRAW) };
@@ -1176,9 +1178,9 @@ impl crate::Adapter for super::Adapter {
                 shared: Arc::clone(&self.shared),
                 features,
                 draw_fbo: unsafe { gl.create_framebuffer() }
-                    .map_err(|_| crate::DeviceError::OutOfMemory)?,
+                    .map_err(|_| self.shared.context.creation_error(gl))?,
                 copy_fbo: unsafe { gl.create_framebuffer() }
-                    .map_err(|_| crate::DeviceError::OutOfMemory)?,
+                    .map_err(|_| self.shared.context.creation_error(gl))?,
                 shader_clear_program,
                 zero_buffer,
                 temp_query_results: Mutex::new(Vec::new()),

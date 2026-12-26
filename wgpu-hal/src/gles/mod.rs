@@ -99,6 +99,8 @@ pub use self::egl::{AdapterContext, AdapterContextLock, Instance, Surface};
 mod emscripten;
 
 mod fence;
+#[cfg(not(webgl))]
+mod graphics_reset;
 mod queue;
 
 #[cfg(webgl)]
@@ -315,6 +317,15 @@ struct AdapterShared {
     /// Cached here so it doesn't need to be queried every time texture format capabilities are requested.
     /// (this has been shown to be a significant enough overhead)
     max_msaa_samples: i32,
+}
+
+impl AdapterContext {
+    /// The error of an object that OpenGL did not create, as a lost context creates none.
+    fn creation_error(&self, gl: &glow::Context) -> crate::DeviceError {
+        self.check_reset(gl)
+            .err()
+            .unwrap_or(crate::DeviceError::OutOfMemory)
+    }
 }
 
 impl fmt::Debug for AdapterShared {
