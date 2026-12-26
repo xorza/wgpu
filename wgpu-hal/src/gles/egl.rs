@@ -1066,9 +1066,7 @@ impl crate::Instance for Instance {
         }
 
         if self.flags.contains(wgt::InstanceFlags::VALIDATION) && gl.supports_debug() {
-            log::debug!("Enabling GLES debug output");
-            unsafe { gl.enable(glow::DEBUG_OUTPUT) };
-            unsafe { gl.debug_message_callback(super::gl_debug_message_callback) };
+            unsafe { super::enable_debug_output(&mut gl) };
         }
 
         // Wrap in ManuallyDrop to make it easier to "current" the GL context before dropping this

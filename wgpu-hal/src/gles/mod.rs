@@ -1158,6 +1158,18 @@ unsafe impl Sync for CommandEncoder {}
 #[cfg(send_sync)]
 unsafe impl Send for CommandEncoder {}
 
+/// Sends the messages of the driver to the log.
+///
+/// They have to be synchronous, as `glow` frees the callback when the context is dropped, and
+/// a thread of the driver could still be calling it.
+#[cfg(not(webgl))]
+unsafe fn enable_debug_output(gl: &mut glow::Context) {
+    log::debug!("Enabling GL debug output");
+    unsafe { gl.enable(glow::DEBUG_OUTPUT) };
+    unsafe { gl.enable(glow::DEBUG_OUTPUT_SYNCHRONOUS) };
+    unsafe { gl.debug_message_callback(gl_debug_message_callback) };
+}
+
 #[cfg(not(webgl))]
 fn gl_debug_message_callback(source: u32, gltype: u32, id: u32, severity: u32, message: &str) {
     let source_str = match source {
