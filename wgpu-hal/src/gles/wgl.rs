@@ -144,8 +144,9 @@ unsafe impl Sync for WglContext {}
 
 struct Inner {
     gl: ManuallyDrop<glow::Context>,
-    device: InstanceDevice,
     context: Option<WglContext>,
+    // Dropped last, as it destroys the window that the context was created for.
+    device: InstanceDevice,
 }
 
 impl Drop for Inner {
@@ -343,6 +344,8 @@ fn get_global_window_class() -> Result<CString, crate::InstanceError> {
 struct InstanceDevice {
     dc: Gdi::HDC,
     window: Foundation::HWND,
+    /// Destroys the window. `Some` until dropped.
+    thread: Option<thread::JoinHandle<()>>,
 }
 
 /// Posted to the hidden window to stop its thread.
@@ -359,6 +362,12 @@ impl Drop for InstanceDevice {
             )
         } {
             log::error!("failed to request instance thread shutdown: {e}");
+            return;
+        }
+
+        // Exiting the process ends the thread wherever it is, which can be in the driver.
+        if self.thread.take().unwrap().join().is_err() {
+            log::error!("instance thread panicked");
         }
     }
 }
@@ -386,7 +395,7 @@ fn create_instance_device() -> Result<InstanceDevice, crate::InstanceError> {
     let (setup_tx, setup_rx) = sync_channel(0);
 
     // We spawn a thread which owns the hidden window for this instance.
-    thread::Builder::new()
+    let thread = thread::Builder::new()
         .stack_size(256 * 1024)
         .name("wgpu-hal WGL Instance Thread".to_owned())
         .spawn(move || {
@@ -477,7 +486,11 @@ fn create_instance_device() -> Result<InstanceDevice, crate::InstanceError> {
 
     let SendDc(dc, window) = setup_rx.recv().unwrap()?;
 
-    Ok(InstanceDevice { dc, window })
+    Ok(InstanceDevice {
+        dc,
+        window,
+        thread: Some(thread),
+    })
 }
 
 impl crate::Instance for Instance {
