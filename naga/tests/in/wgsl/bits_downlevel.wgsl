@@ -17,7 +17,7 @@ fn main() {
     // u = pack4x8unorm(f4);
     // u = pack2x16snorm(f2);
     // u = pack2x16unorm(f2);
-    // u = pack2x16float(f2);
+    u = pack2x16float(f2);
     u = pack4xI8(i4);
     u = pack4xU8(u4);
     f4 = unpack4x8snorm(u);
@@ -25,7 +25,8 @@ fn main() {
     f2 = unpack2x16snorm(u);
     f2 = unpack2x16unorm(u);
     // No polyfill for this yet
-    // f2 = unpack2x16float(u);
+    f2 = unpack2x16float(u);
+    f2 = quantizeToF16(f2);
     // Polyfill for this is broken in downlevel
     // i4 = unpack4xI8(u);
     // u4 = unpack4xU8(u);

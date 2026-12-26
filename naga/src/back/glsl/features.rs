@@ -4,7 +4,8 @@ use super::{BackendResult, Error, Version, Writer};
 use crate::{
     back::glsl::{Options, WriterFlags},
     AddressSpace, Binding, Expression, Handle, ImageClass, ImageDimension, Interpolation,
-    SampleLevel, Sampling, Scalar, ScalarKind, ShaderStage, StorageFormat, Type, TypeInner,
+    MathFunction, SampleLevel, Sampling, Scalar, ScalarKind, ShaderStage, StorageFormat, Type,
+    TypeInner,
 };
 
 bitflags::bitflags! {
@@ -59,6 +60,8 @@ bitflags::bitflags! {
         const SHADER_BARYCENTRICS = 1 << 26;
         /// Primitive index builtin
         const PRIMITIVE_INDEX = 1 << 27;
+        /// Packing of half precision floats
+        const HALF_PACKING = 1 << 28;
     }
 }
 
@@ -305,6 +308,13 @@ impl FeaturesManager {
                 out,
                 "#extension GL_EXT_fragment_shader_barycentric : require"
             )?;
+        }
+
+        if self.0.contains(Features::HALF_PACKING)
+            && !options.version.supports_pack_unpack_half_2x16()
+        {
+            // https://registry.khronos.org/OpenGL/extensions/ARB/ARB_shading_language_packing.txt
+            writeln!(out, "#extension GL_ARB_shading_language_packing : require")?;
         }
 
         if self.0.contains(Features::PRIMITIVE_INDEX) {
@@ -592,6 +602,12 @@ impl<W> Writer<'_, W> {
                         }
                     }
                 }
+                Expression::Math {
+                    fun: MathFunction::Pack2x16float
+                        | MathFunction::Unpack2x16float
+                        | MathFunction::QuantizeToF16,
+                    ..
+                } => features.request(Features::HALF_PACKING),
                 Expression::SubgroupBallotResult |
                 Expression::SubgroupOperationResult { .. } => {
                     features.request(Features::SUBGROUP_OPERATIONS)
