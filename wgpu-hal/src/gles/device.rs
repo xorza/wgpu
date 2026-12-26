@@ -622,7 +622,8 @@ impl super::Device {
             | naga::ShaderStage::Miss => unreachable!(),
         };
 
-        let raw = unsafe { gl.create_shader(target) }.unwrap();
+        let raw =
+            unsafe { gl.create_shader(target) }.map_err(|_| crate::DeviceError::OutOfMemory)?;
         #[cfg(native)]
         if gl.supports_debug() {
             let name = raw.0.get();
@@ -803,10 +804,17 @@ impl super::Device {
                     self.shared.private_caps,
                 )
             })
-            .to_owned()?;
+            .to_owned();
         drop(guard);
 
-        Ok(program)
+        // A lost context fails to compile and link, whatever the shaders.
+        program.or_else(|error| {
+            self.shared
+                .context
+                .check_reset(gl)
+                .map_err(Into::into)
+                .and(Err(error))
+        })
     }
 
     fn create_constant_hash(stage: &crate::ProgrammableStage<super::ShaderModule>) -> Vec<u8> {
@@ -833,7 +841,8 @@ impl super::Device {
             naga::back::glsl::Version::Embedded { version, .. } => format!("{version} es"),
             naga::back::glsl::Version::Desktop(version) => format!("{version}"),
         };
-        let program = unsafe { gl.create_program() }.unwrap();
+        let program =
+            unsafe { gl.create_program() }.map_err(|_| crate::DeviceError::OutOfMemory)?;
         #[cfg(native)]
         if let Some(label) = label {
             if private_caps.contains(PrivateCapabilities::DEBUG_FNS) {
@@ -1033,7 +1042,8 @@ impl crate::Device for super::Device {
             map_flags |= glow::MAP_WRITE_BIT;
         }
 
-        let raw = unsafe { gl.create_buffer() }.map_err(|_| crate::DeviceError::OutOfMemory)?;
+        let raw =
+            unsafe { gl.create_buffer() }.map_err(|_| self.shared.context.creation_error(gl))?;
         unsafe { self.shared.bind_buffer(gl, target, raw) };
         let raw_size = desc
             .size
@@ -1250,7 +1260,8 @@ impl crate::Device for super::Device {
             && desc.dimension == wgt::TextureDimension::D2
             && desc.size.depth_or_array_layers == 1
         {
-            let raw = unsafe { gl.create_renderbuffer().unwrap() };
+            let raw = unsafe { gl.create_renderbuffer() }
+                .map_err(|_| self.shared.context.creation_error(gl))?;
             unsafe { gl.bind_renderbuffer(glow::RENDERBUFFER, Some(raw)) };
             if desc.sample_count > 1 {
                 unsafe {
@@ -1288,7 +1299,8 @@ impl crate::Device for super::Device {
             unsafe { gl.bind_renderbuffer(glow::RENDERBUFFER, None) };
             (super::TextureInner::Renderbuffer { raw }, false)
         } else {
-            let raw = unsafe { gl.create_texture().unwrap() };
+            let raw = unsafe { gl.create_texture() }
+                .map_err(|_| self.shared.context.creation_error(gl))?;
             let target = super::Texture::get_info_from_desc(desc);
             let immutable = self
                 .shared
@@ -1549,7 +1561,8 @@ impl crate::Device for super::Device {
     ) -> Result<super::Sampler, crate::DeviceError> {
         let gl = &self.shared.context.lock();
 
-        let raw = unsafe { gl.create_sampler().unwrap() };
+        let raw =
+            unsafe { gl.create_sampler() }.map_err(|_| self.shared.context.creation_error(gl))?;
 
         let (min, mag) =
             conv::map_filter_modes(desc.min_filter, desc.mag_filter, desc.mipmap_filter);
@@ -2083,7 +2096,7 @@ impl crate::Device for super::Device {
         let mut queries = Vec::with_capacity(desc.count as usize);
         for _ in 0..desc.count {
             let query =
-                unsafe { gl.create_query() }.map_err(|_| crate::DeviceError::OutOfMemory)?;
+                unsafe { gl.create_query() }.map_err(|_| self.shared.context.creation_error(gl))?;
 
             // We aren't really able to, in general, label queries.
             //
@@ -2130,7 +2143,11 @@ impl crate::Device for super::Device {
         fence: &super::Fence,
     ) -> Result<crate::FenceValue, crate::DeviceError> {
         #[cfg_attr(target_family = "wasm", allow(clippy::needless_borrow))]
-        Ok(fence.get_latest(&self.shared.context.lock()))
+        {
+            let gl = &self.shared.context.lock();
+            self.shared.context.check_reset(gl)?;
+            Ok(fence.get_latest(gl))
+        }
     }
     unsafe fn wait(
         &self,
@@ -2154,7 +2171,9 @@ impl crate::Device for super::Device {
                 .map(|t| t.as_nanos().min(u32::MAX as u128) as u32)
                 .unwrap_or(u32::MAX)
         };
-        fence.wait(gl, wait_value, timeout_ns)
+        let signalled = fence.wait(gl, wait_value, timeout_ns)?;
+        self.shared.context.check_reset(gl)?;
+        Ok(signalled)
     }
 
     unsafe fn start_graphics_debugger_capture(&self) -> bool {

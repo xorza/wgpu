@@ -203,6 +203,8 @@ impl super::Adapter {
         backend_options: wgt::GlBackendOptions,
     ) -> Option<crate::ExposedAdapter<super::Api>> {
         let gl = context.lock();
+        #[cfg_attr(target_family = "wasm", allow(clippy::needless_borrow))]
+        context.check_reset(&gl).ok()?;
         let extensions = gl.supported_extensions();
 
         let (vendor_const, renderer_const) = if extensions.contains("WEBGL_debug_renderer_info") {
@@ -1092,7 +1094,7 @@ impl super::Adapter {
         gl: &glow::Context,
         es: bool,
     ) -> Option<ShaderClearProgram> {
-        let program = unsafe { gl.create_program() }.expect("Could not create shader program");
+        let program = unsafe { gl.create_program() }.ok()?;
         let vertex = unsafe {
             Self::compile_shader(
                 include_str!("./shaders/clear.vert"),

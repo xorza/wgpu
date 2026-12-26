@@ -25,6 +25,11 @@ impl AdapterContext {
     pub fn lock(&self) -> &glow::Context {
         &self.glow_context
     }
+
+    /// Always succeeds, as the application is told of a lost context by an event of its canvas.
+    pub(super) fn check_reset(&self, _current: &glow::Context) -> Result<(), crate::DeviceError> {
+        Ok(())
+    }
 }
 
 #[derive(Debug)]
