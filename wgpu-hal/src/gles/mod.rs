@@ -83,6 +83,8 @@ we don't bother with that combination.
 
 mod adapter;
 mod command;
+#[cfg(not(webgl))]
+mod context_lock;
 mod conv;
 mod device;
 
