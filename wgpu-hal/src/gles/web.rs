@@ -26,8 +26,11 @@ impl AdapterContext {
         &self.glow_context
     }
 
-    /// Always succeeds, as the application is told of a lost context by an event of its canvas.
+    /// Returns an error once the browser lost the context.
     pub(super) fn check_reset(&self, _current: &glow::Context) -> Result<(), crate::DeviceError> {
+        if self.webgl2_context.is_context_lost() {
+            return Err(crate::DeviceError::Lost);
+        }
         Ok(())
     }
 }
