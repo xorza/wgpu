@@ -328,19 +328,7 @@ impl super::Adapter {
         let is_angle = renderer.contains("ANGLE");
 
         let vertex_shader_storage_blocks = if supports_storage {
-            let value =
-                (unsafe { gl.get_parameter_i32(glow::MAX_VERTEX_SHADER_STORAGE_BLOCKS) } as u32);
-
-            if value == 0 && extensions.contains("GL_ARB_shader_storage_buffer_object") {
-                // The driver for AMD Radeon HD 5870 returns zero here, so assume the value matches the compute shader storage block count.
-                // Windows doesn't recognize `GL_MAX_VERTEX_ATTRIB_STRIDE`.
-                let new = (unsafe { gl.get_parameter_i32(glow::MAX_COMPUTE_SHADER_STORAGE_BLOCKS) }
-                    as u32);
-                log::debug!("Max vertex shader storage blocks is zero, but GL_ARB_shader_storage_buffer_object is specified. Assuming the compute value {new}");
-                new
-            } else {
-                value
-            }
+            (unsafe { gl.get_parameter_i32(glow::MAX_VERTEX_SHADER_STORAGE_BLOCKS) } as u32)
         } else {
             0
         };
