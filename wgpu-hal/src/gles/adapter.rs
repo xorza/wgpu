@@ -367,18 +367,6 @@ impl super::Adapter {
         };
         let max_element_index = unsafe { gl.get_parameter_i32(glow::MAX_ELEMENT_INDEX) } as u32;
 
-        // WORKAROUND: In order to work around an issue with GL on RPI4 and similar, we ignore a
-        // zero vertex ssbo count if there are vertex sstos. (more info:
-        // https://github.com/gfx-rs/wgpu/pull/1607#issuecomment-874938961) The hardware does not
-        // want us to write to these SSBOs, but GLES cannot express that. We detect this case and
-        // disable writing to SSBOs.
-        let vertex_ssbo_false_zero =
-            vertex_shader_storage_blocks == 0 && vertex_shader_storage_textures != 0;
-        if vertex_ssbo_false_zero {
-            // We only care about fragment here as the 0 is a lie.
-            log::debug!("Max vertex shader SSBO == 0 and SSTO != 0. Interpreting as false zero.");
-        }
-
         let max_storage_buffers_per_shader_stage = if vertex_shader_storage_blocks == 0 {
             fragment_shader_storage_blocks
         } else {
@@ -418,7 +406,7 @@ impl super::Adapter {
             wgt::DownlevelFlags::VERTEX_STORAGE,
             max_storage_block_size != 0
                 && max_storage_buffers_per_shader_stage != 0
-                && (vertex_shader_storage_blocks != 0 || vertex_ssbo_false_zero),
+                && vertex_shader_storage_blocks != 0,
         );
         downlevel_flags.set(wgt::DownlevelFlags::FRAGMENT_STORAGE, supports_storage);
         if extensions.contains("EXT_texture_filter_anisotropic")
